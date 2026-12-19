@@ -10,6 +10,17 @@
 /.pi/lib/*
 !/.pi/lib/goal-process.ts
 !/.pi/lib/roles-process.ts
+!/.pi/lib/roles-live.ts
+!/.pi/bin/
+/.pi/bin/*
+!/.pi/bin/roles-pty/
+/.pi/bin/roles-pty/*
+!/.pi/bin/roles-pty/Program.cs
+!/.pi/bin/roles-pty/RolesPty.csproj
+!/.pi/bin/roles-pty/linux.py
+!/.pi/tests/
+/.pi/tests/*
+!/.pi/tests/roles-live-attach.mjs
 !/.pi/agents/
 /.pi/agents/*
 !/.pi/agents/developer.md

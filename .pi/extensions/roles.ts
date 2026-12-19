@@ -9,6 +9,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { probeProcesses, validIdentity } from "../lib/goal-process.ts";
 import { processStartedMs, RoleProcesses } from "../lib/roles-process.ts";
+import { attachTerminal, discoverLiveBackend, linuxProcessIdentity, type LiveBackend } from "../lib/roles-live.ts";
 
 const developerPrompt = (cwd: string) => path.join(cwd, ".pi", "agents", "developer.md");
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -20,6 +21,7 @@ const NAMESPACE = "goal-guard-roles";
 const COMPLETION = `${NAMESPACE}.completion`;
 const STEER = `${NAMESPACE}.steer.v1`;
 const STEER_ENV = "PI_ROLES_STEER_JOB";
+const PTY_ENV = "PI_ROLES_PTY_JOB";
 const MODEL = /^[\w][\w.-]*\/[\w][\w./@+-]*$/;
 const STEER_LIMIT = 2000;
 const STEER_COUNT = 16;
@@ -38,7 +40,8 @@ type Profile = typeof PROFILES[number];
 type Job = {
   id: string; sessionOwner?: string; parent: string; parentSessionId?: string; brief: string;
   pid: number | null; created: number; starting?: boolean; topic?: string; profile?: Profile; shortTitle?: string;
-  pidPublishedAt?: number; processStartFileTime?: string; steer?: 1; model?: string;
+  pidPublishedAt?: number; processStartFileTime?: string; steer?: 1; ptyToken?: string;
+  ptyBackend?: LiveBackend["kind"]; ptyUnavailable?: string; processStartTicks?: string; model?: string;
 };
 type Assignment = { brief: string; profile: Profile; topic?: string; shortTitle?: string };
 const ownerOf = (job: Job) => job.sessionOwner ?? job.id;
@@ -99,8 +102,34 @@ function live(dir: string, j: Job) {
   const latestStart = typeof j.pidPublishedAt === "number" && Number.isFinite(j.pidPublishedAt)
     ? Math.max(j.created, j.pidPublishedAt) + SPAWN_CLOCK_SLACK_MS
     : mtime !== undefined ? Math.max(j.created, mtime) + LEGACY_CLOCK_SLACK_MS : undefined;
-  return pidChecks.busy({ pid: j.pid, key: `job:${dir}:${j.id}:${j.pid}:${latestStart}:${j.processStartFileTime}`,
-    latestStart, startFileTime: j.processStartFileTime });
+  const hostBusy = process.platform === "linux" && j.ptyBackend === "linux-pty" && j.processStartTicks
+    ? linuxPidMatches(j.pid, j.processStartTicks)
+    : pidChecks.busy({ pid: j.pid, key: `job:${dir}:${j.id}:${j.pid}:${latestStart}:${j.processStartFileTime}`,
+      latestStart, startFileTime: j.processStartFileTime });
+  if (hostBusy || !j.ptyToken) return hostBusy;
+  // The host's death terminates the writer, but do not steal the lease until
+  // the writer is gone. Both hosts publish its identity before releasing it.
+  try {
+    const child = ptyChild(dir, j.id);
+    if (child?.hostPid !== j.pid || !Number.isInteger(child.pid) || child.pid <= 0) return true;
+    if (process.platform === "linux" && j.ptyBackend === "linux-pty") return linuxPidMatches(child.pid, child.startTicks);
+    if (process.platform !== "win32" || !validIdentity(child.startFileTime)) return true;
+    return pidChecks.busy({ pid: child.pid, startFileTime: child.startFileTime, key: `pty-child:${dir}:${j.id}:${child.pid}:${child.startFileTime}` });
+  } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+}
+function linuxPidMatches(pid: number, startTicks: unknown) {
+  if (typeof startTicks !== "string" || !/^\d+$/.test(startTicks)) return true;
+  try {
+    const identity = linuxProcessIdentity(pid);
+    return !identity.gone && identity.startTicks === startTicks;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+    try { process.kill(pid, 0); return true; } // Also fail closed if /proc itself vanished.
+    catch (killError) { return (killError as NodeJS.ErrnoException).code !== "ESRCH"; }
+  }
+}
+function ptyChild(dir: string, id: string) {
+  return JSON.parse(fs.readFileSync(path.join(dir, id, "pty-child.json"), "utf8"));
 }
 
 // Serialize selection, launch and interactive claims across Pi processes. This
@@ -468,12 +497,14 @@ async function completion(dir: string, job: Job, signal: AbortSignal) {
   }
   // Signals can kill the worker before it emits agent_settled. SIGKILL alone
   // cannot distinguish an abort from a crash and is not labeled as an abort.
+  let exitError = "";
   try {
     const exit = JSON.parse(fs.readFileSync(path.join(folder, "exit.json"), "utf8"));
     aborted ||= ["SIGINT", "SIGTERM"].includes(exit?.signal) || [130, 143].includes(exit?.code);
+    exitError = plain(exit?.error, 300);
   } catch { /* No usable exit record: the worker's events are the evidence. */ }
   if (aborted) return "abort · Developer прерван.";
-  if (!report) return "нет отчёта · процесс завершился или исчез без финального ответа; это не успех.";
+  if (!report) return `нет отчёта · процесс завершился или исчез без финального ответа; это не успех.${exitError ? ` Ошибка запуска/хоста: ${exitError}` : ""}`;
   const status = report.replace(/[*`]/g, "").match(
     /^[ \t]*(?:[-#>]+[ \t]*)?(?:(?:статус|status)[ \t]*[:—-][ \t]*|[\w.-]+[ \t]+[—–-][ \t]+)?(done|blocked|no_gain)\b/im,
   )?.[1].toLowerCase();
@@ -572,19 +603,71 @@ async function queueSteer(ctx: ExtensionContext, jobId: string, message: string,
   });
 }
 
-function steerWorker(pi: ExtensionAPI, jobId: string) {
+function steerWorker(pi: ExtensionAPI, jobId: string, pty: boolean) {
   if (!ID.test(jobId)) return;
   let inbox: string | undefined;
   const claimed = new Set<string>();
   let finished = false;
+  let liveJob: Job | undefined, liveFolder: string | undefined;
+  let redrawTimer: ReturnType<typeof setInterval> | undefined;
+  let startupTimer: ReturnType<typeof setTimeout> | undefined;
+  let allowed = !pty;
+  const record = (event: object) => {
+    if (liveFolder) fs.appendFileSync(path.join(liveFolder, "events.jsonl"), JSON.stringify(event) + "\n");
+  };
+  if (pty) {
+    // Never turn this long-lived TUI into a second orchestrator or move its writer.
+    pi.on("session_before_switch", () => ({ cancel: true }));
+    pi.on("session_before_fork", () => ({ cancel: true }));
+    pi.on("session_before_tree", () => ({ cancel: true }));
+    pi.on("input", () => allowed ? undefined : { action: "handled" });
+    pi.on("session_start", async (_event, ctx) => {
+      const dir = root(ctx.cwd), folder = path.join(dir, jobId);
+      try {
+        const host = ptyChild(dir, jobId);
+        const j = list(dir).find(j => j.id === jobId && j.pid === host.hostPid && j.ptyToken && ID.test(j.ptyToken));
+        const model = process.argv[process.argv.indexOf("--model") + 1];
+        if (ctx.mode !== "tui" || host.pid !== process.pid || !j?.pid || j.steer !== 1 ||
+            !same(ctx.sessionManager.getSessionFile(), journal(dir, ownerOf(j))) ||
+            !ctx.model || `${ctx.model.provider}/${ctx.model.id}` !== model) throw new Error("Не подтверждены TUI, владелец сессии или заданная модель Developer.");
+        liveJob = j; liveFolder = folder;
+        let generation = "";
+        ctx.ui.setWidget("roles-live", tui => {
+          clearInterval(redrawTimer);
+          redrawTimer = setInterval(() => {
+            let next: string;
+            try { next = fs.readFileSync(path.join(folder, "pty-redraw"), "utf8"); }
+            catch { return; } // No attachment yet.
+            if (next && next !== generation) { generation = next; tui.requestRender(true); }
+          }, 120);
+          redrawTimer.unref();
+          return new TruncatedText("Developer · Ctrl+] — к оркестратору");
+        }, { placement: "belowEditor" });
+        startupTimer = setTimeout(() => ctx.shutdown(), 30_000);
+        startupTimer.unref();
+        allowed = true;
+      } catch (error) {
+        fs.appendFileSync(path.join(folder, "stderr.log"), `${String(error)}\n`);
+        ctx.shutdown();
+      }
+    });
+    pi.on("message_end", event => {
+      const m = event.message;
+      if (m.role !== "assistant") return;
+      const content = m.content.filter(b => b.type === "text" || b.type === "toolCall")
+        .map(b => b.type === "text" ? { type: b.type, text: b.text } : { type: b.type });
+      record({ type: "message_end", message: { role: m.role, stopReason: m.stopReason, content } });
+    });
+  }
   pi.on("agent_start", (_event, ctx) => {
-    if (finished || inbox || ctx.mode !== "json") return;
+    if (pty) { clearTimeout(startupTimer); record({ type: "agent_start" }); }
+    if (finished || inbox || ctx.mode !== (pty ? "tui" : "json")) return;
     const dir = root(ctx.cwd);
-    const job = list(dir).find(j => j.id === jobId && j.pid === process.pid && j.steer === 1);
+    const job = pty ? liveJob : list(dir).find(j => j.id === jobId && j.pid === process.pid && j.steer === 1);
     if (!job || !same(ctx.sessionManager.getSessionFile(), journal(dir, ownerOf(job)))) return;
     const folder = steerDir(dir, jobId);
     fs.mkdirSync(folder);
-    fs.writeFileSync(path.join(folder, "ready.json"), JSON.stringify({ jobId, pid: process.pid, startedAt: Date.now() }), { flag: "wx" });
+    fs.writeFileSync(path.join(folder, "ready.json"), JSON.stringify({ jobId, pid: job.pid, startedAt: Date.now() }), { flag: "wx" });
     inbox = folder;
   });
   const acknowledge = (ctx: ExtensionContext) => {
@@ -633,8 +716,15 @@ function steerWorker(pi: ExtensionAPI, jobId: string) {
     try { acknowledge(ctx); }
     finally { fs.rmSync(path.join(inbox, "ready.json"), { force: true }); inbox = undefined; }
   };
-  pi.on("agent_settled", (_event, ctx) => close(ctx));
-  pi.on("session_shutdown", (_event, ctx) => close(ctx));
+  pi.on("agent_settled", (event, ctx) => {
+    if (!pty) return close(ctx);
+    try { close(ctx); record({ type: "agent_settled", aborted: event.aborted }); }
+    finally { ctx.shutdown(); }
+  });
+  pi.on("session_shutdown", (_event, ctx) => {
+    clearInterval(redrawTimer); clearTimeout(startupTimer);
+    close(ctx);
+  });
 }
 
 function watchCompletions(pi: ExtensionAPI, ctx: ExtensionContext, switching: () => boolean) {
@@ -719,7 +809,8 @@ function watchCompletions(pi: ExtensionAPI, ctx: ExtensionContext, switching: ()
   return () => { unsubscribe(); clearInterval(timer); scanLifetime.abort(); setRolesWidget(undefined); };
 }
 
-function launch(dir: string, cwd: string, parent: string, parentSessionId: string, assignment: Assignment, model: string, reuse?: string, invocation = process.argv[1]) {
+function launch(dir: string, cwd: string, parent: string, parentSessionId: string, assignment: Assignment, model: string,
+  { backend, unavailable }: ReturnType<typeof discoverLiveBackend>, reuse?: string, invocation = process.argv[1]) {
   const prompt = developerPrompt(cwd);
   if (!fs.statSync(prompt).isFile()) throw new Error("Не найден файл роли .pi/agents/developer.md");
   const id = randomUUID(), folder = path.join(dir, id), sessionOwner = reuse ?? id;
@@ -729,7 +820,8 @@ function launch(dir: string, cwd: string, parent: string, parentSessionId: strin
   const virtual = invocation && (/^\/\$bunfs\/root\//.test(invocation) || /^[a-z]:[\\/]~BUN[\\/]root[\\/]/i.test(invocation));
   const script = invocation && !virtual && fs.existsSync(invocation) ? [invocation] : [];
   if (!script.length && /^(node|bun)(\.exe)?$/i.test(path.basename(process.execPath))) throw new Error("Не удалось определить исполняемый файл Pi");
-  const args = [...script, "--mode", "json", "-p", "--agent-dir", getAgentDir(),
+  const ptyToken = backend ? randomUUID() : undefined;
+  const args = [...script, ...(ptyToken ? ["--tui-mode", "fullscreen"] : ["--mode", "json", "-p"]), "--agent-dir", getAgentDir(),
     "--session", journal(dir, sessionOwner), "--model", model,
     "--no-approve", "--no-extensions", "-e", path.join(cwd, ".pi", "extensions", "roles.ts"), "--no-mcp", "--no-skills", "--no-prompt-templates",
     "--tools", "read,bash,edit,write", "--append-system-prompt", prompt, `@${path.join(folder, "brief.md")}`];
@@ -741,23 +833,31 @@ function launch(dir: string, cwd: string, parent: string, parentSessionId: strin
     const err = fs.openSync(path.join(folder, "stderr.log"), "wx");
     try {
       const meta = path.join(folder, "job.json");
-      const pending: Job = { id, sessionOwner, parent, parentSessionId, topic, profile, shortTitle, model, steer: 1,
-        brief: plain(brief, 360), pid: null, created: Date.now(), starting: true };
+      const pending: Job = { id, sessionOwner, parent, parentSessionId, topic, profile, shortTitle, model, steer: 1, ptyToken,
+        ptyBackend: backend?.kind, ptyUnavailable: unavailable, brief: plain(brief, 360), pid: null, created: Date.now(), starting: true };
       fs.writeFileSync(meta, JSON.stringify(pending), { flag: "wx" });
       const exit = (result: object) => {
         try { fs.writeFileSync(path.join(folder, "exit.json"), JSON.stringify(result), { flag: "wx" }); }
         catch { /* The process check is the fallback after PID publication. */ }
       };
       let child;
-      try { child = spawn(process.execPath, args, { cwd, windowsHide: true, detached: true, stdio: ["ignore", out, err],
-        env: { ...process.env, [STEER_ENV]: id } }); }
+      try { child = spawn(backend?.host ?? process.execPath,
+        backend && ptyToken ? [...backend.args, folder, ptyToken, process.execPath, ...args] : args,
+        { cwd, windowsHide: true, detached: true, stdio: ["ignore", ptyToken ? "ignore" : out, err],
+          env: { ...process.env, [STEER_ENV]: id, [PTY_ENV]: ptyToken ? id : "", ...(ptyToken ? { PI_PROGRAM_STATUS: "0" } : {}) } }); }
       catch (error) { exit({ error: String(error) }); throw error; }
       child.once("error", (error) => exit({ error: error.message }));
-      child.once("exit", (code, signal) => exit({ code, signal }));
+      // The detached host publishes the worker's real exit even after the parent
+      // closes. Do not substitute a crashed host's exit for proof of worker exit.
+      if (!ptyToken) child.once("exit", (code, signal) => exit({ code, signal }));
       child.unref();
       if (!child.pid) return pending; // The error callback will record why spawn failed.
       const pid = child.pid, pidPublishedAt = Date.now();
       const job: Job = { ...pending, pid, pidPublishedAt, starting: false };
+      if (backend?.kind === "linux-pty") {
+        try { job.processStartTicks = linuxProcessIdentity(pid).startTicks; }
+        catch { /* Numeric host PID stays conservatively busy. */ }
+      }
       try {
         const next = path.join(folder, "job.next");
         fs.writeFileSync(next, JSON.stringify(job), { flag: "wx" });
@@ -832,6 +932,7 @@ export async function dispatchChecked(cwd: string, parent: string, parentSession
   const relatedJob = observed.find(related);
   if (relatedJob) try { viewer(dir, ownerOf(relatedJob)); } catch { /* Checked under lock below. */ }
   await pidChecks.ready();
+  const liveBackend = discoverLiveBackend(cwd);
   assertCurrent?.();
   return transaction(dir, () => {
     if (!fs.existsSync(parent)) throw new Error("Saved parent is no longer available");
@@ -854,7 +955,7 @@ export async function dispatchChecked(cwd: string, parent: string, parentSession
       reuse = owner;
     }
     if (jobs.filter(j => live(dir, j)).length >= 4) throw new Error("Уже работают четыре Developer. Дождись отчёта.");
-    return launch(dir, cwd, parent, parentSessionId, { ...assignment, brief }, model, reuse, invocation);
+    return launch(dir, cwd, parent, parentSessionId, { ...assignment, brief }, model, liveBackend, reuse, invocation);
   });
 }
 
@@ -863,11 +964,17 @@ export default function rolesExtension(pi: ExtensionAPI) {
   // Worker environment also reaches its subprocesses. Only the invocation
   // scoped to this exact brief is the worker, not another nested Pi.
   if (workerJob && briefArg?.startsWith("@") && path.basename(briefArg) === "brief.md" &&
-      path.basename(path.dirname(briefArg)) === workerJob) { steerWorker(pi, workerJob); return; }
+      path.basename(path.dirname(briefArg)) === workerJob) { steerWorker(pi, workerJob, process.env[PTY_ENV] === workerJob); return; }
   let stopWatching: (() => void) | undefined;
   let opening: string | undefined;
   let switching = false;
+  let attaching: AbortController | undefined;
   let mainClaim: ReturnType<typeof mainLease> | undefined;
+  let pendingEntry: { jobId: string; owner: string; timer: ReturnType<typeof setInterval> } | undefined;
+  const clearPendingEntry = () => {
+    if (pendingEntry) clearInterval(pendingEntry.timer);
+    pendingEntry = undefined;
+  };
   let denied = false;
   pi.on("session_start", async (_event, ctx) => {
     stopWatching?.();
@@ -898,6 +1005,8 @@ export default function rolesExtension(pi: ExtensionAPI) {
     }
   });
   pi.on("session_shutdown", event => {
+    attaching?.abort();
+    clearPendingEntry();
     stopWatching?.(); stopWatching = undefined;
     if (mainClaim && event.reason !== "reload") { releaseMain(mainClaim); mainClaim = undefined; }
   });
@@ -940,8 +1049,8 @@ export default function rolesExtension(pi: ExtensionAPI) {
       }
       return {
         terminate,
-        content: [{ type: "text", text: `Developer: jobId=${j.id}; sessionOwner=${ownerOf(j)}; ${reused ? "продолжение" : "чистая сессия"}. Отдельный отчёт доставит roles.` }],
-        details: { jobId: j.id, sessionOwner: ownerOf(j), reused },
+        content: [{ type: "text", text: `Developer: jobId=${j.id}; sessionOwner=${ownerOf(j)}; ${reused ? "продолжение" : "чистая сессия"}. Отдельный отчёт доставит roles.${j.ptyUnavailable ? ` JSON без живого входа: ${j.ptyUnavailable}` : ""}` }],
+        details: { jobId: j.id, sessionOwner: ownerOf(j), reused, ...(j.ptyUnavailable ? { ptyUnavailable: j.ptyUnavailable } : {}) },
       };
     },
   });
@@ -967,6 +1076,30 @@ export default function rolesExtension(pi: ExtensionAPI) {
       const text = args.trim(), jobs = list(dir);
       const currentOwner = managedOwner(dir, current);
       const activeJob = jobs.find(j => ownerOf(j) === currentOwner);
+      const waitForDeveloper = (job: Job) => {
+        clearPendingEntry();
+        const owner = ownerOf(job), title = `Developer ${job.id.slice(0, 8)}`;
+        let ready = false;
+        const poll = () => {
+          // Advisory only: never claim the session, read the journal, or switch here.
+          // Include newer warm assignments and any interactive owner of this journal.
+          try {
+            const currentJobs = list(dir, true);
+            if (!currentJobs.some(j => j.id === job.id && ownerOf(j) === owner)) {
+              clearPendingEntry();
+              ctx.ui.notify(`${title}: поручение больше не найдено.`, "warning");
+              return;
+            }
+            const available = !ownerBusy(dir, owner, currentJobs) && !viewer(dir, owner) && fs.existsSync(journal(dir, owner));
+            if (available && !ready) ctx.ui.notify(`${title}: сессия освободилась. Для входа: /roles enter`, "info");
+            ready = available;
+          } catch { ready = false; /* Uncertain registry/lease state is not readiness. */ }
+        };
+        const timer = setInterval(poll, POLL_MS);
+        timer.unref();
+        pendingEntry = { jobId: job.id, owner, timer };
+        ctx.ui.notify(`${title}: ожидание в фоне. Переключения не будет без /roles enter. Отмена: /roles cancel-entry`, "info");
+      };
       const openDeveloper = async (job: Job) => {
         const owner = ownerOf(job), file = journal(dir, owner);
         if (owner === currentOwner || opening || switching) return;
@@ -999,12 +1132,26 @@ export default function rolesExtension(pi: ExtensionAPI) {
         if (!await ctx.ui.confirm("Запустить Developer с этим брифом?", plain(brief, 360))) return;
         try {
           const job = await dispatch(ctx, { brief, profile: "isolated" });
-          ctx.ui.notify(`Developer ${job.id.slice(0, 8)} · открой /roles для наблюдения.`, "info");
+          ctx.ui.notify(`Developer ${job.id.slice(0, 8)} · /roles${job.ptyUnavailable ? ` · JSON без живого входа: ${job.ptyUnavailable}` : ""}`, "info");
         } catch (e) { ctx.ui.notify(String(e), "error"); }
         return;
       }
+      if (text === "cancel-entry") {
+        clearPendingEntry();
+        ctx.ui.notify("Ожидание входа в Developer отменено.", "info");
+        return;
+      }
+      if (text === "enter") {
+        const request = pendingEntry;
+        const job = request && jobs.find(j => j.id === request.jobId && ownerOf(j) === request.owner);
+        if (!job) return ctx.ui.notify("Нет ожидающего входа. Выбери поручение через /roles.", "warning");
+        // The same locked claim used for completed Developers is authoritative,
+        // even if a readiness notice has already been shown.
+        await openDeveloper(job);
+        return;
+      }
       if (text && text !== "back" && text !== "main") {
-        ctx.ui.notify("Использование: /roles, /roles start <бриф>, /roles back, /roles main", "warning");
+        ctx.ui.notify("Использование: /roles, /roles start <бриф>, /roles back, /roles main, /roles enter, /roles cancel-entry", "warning");
         return;
       }
       // A user may open /roles from the parent itself or a different Pi window.
@@ -1093,7 +1240,7 @@ export default function rolesExtension(pi: ExtensionAPI) {
               return [theme.fg("accent", `Роли · Developer: ${roster.filter(r => r.busy).length} работают / ${roster.length}`),
                 ...pinned.map((label, i) => row(label, first + i)),
                 ...roster.slice(start, start + height).map(({ j, busy }, i) => row(`${busy ? "●" : "○"} Developer ${j.id.slice(0, 8)}${currentOwner === ownerOf(j) ? " · вы здесь" : ""} · ${plain(j.brief, 200)}`, i + start)),
-                theme.fg("muted", "↑↓ выбор · Enter просмотр/открыть · M main · O назад · Esc закрыть"),
+                theme.fg("muted", "↑↓ выбор · Enter действия/вход · M main · O назад · Esc закрыть"),
               ].map(line => truncateToWidth(line, width));
             },
             handleInput(key: string) {
@@ -1119,6 +1266,25 @@ export default function rolesExtension(pi: ExtensionAPI) {
           const job = list(dir).find(j => j.id === target);
           if (!job) continue;
           if (!live(dir, job)) { await openDeveloper(job); return; }
+          if (job.ptyToken && ID.test(job.ptyToken)) {
+            if (!job.pid || job.starting) { ctx.ui.notify("Developer запускается; повтори вход.", "info"); return; }
+            if (!ctx.isProjectTrusted() || !same(current, job.parent) || ctx.sessionManager.getSessionId() !== job.parentSessionId) {
+              ctx.ui.notify("Подключение доступно из доверенной родительской сессии поручения.", "warning"); return;
+            }
+            if (switching || !canSwitch()) { ctx.ui.notify("Дождись окончания хода родителя перед подключением.", "warning"); return; }
+            const controller = new AbortController();
+            attaching = controller; switching = true;
+            try {
+              await attachTerminal(ctx, job.ptyToken, job.pid, controller.signal);
+            } catch (error) { ctx.ui.notify(String(error), "warning"); }
+            finally { switching = false; attaching = undefined; }
+            return;
+          }
+          const waitChoice = "Войти в сессию после освобождения";
+          const viewChoice = "Только просмотр журнала";
+          const action = await ctx.ui.select(`Фоновый Developer: живое подключение недоступно${job.ptyUnavailable ? `\n${plain(job.ptyUnavailable)}` : ""}`, [waitChoice, viewChoice]);
+          if (action === waitChoice) { waitForDeveloper(job); return; }
+          if (action !== viewChoice) continue;
           for (;;) {
             const action = await liveHistory(ctx, dir, job);
             if (action === "main") { if (await pickMain()) return; continue; }
