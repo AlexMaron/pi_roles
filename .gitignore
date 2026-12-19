@@ -1,0 +1,15 @@
+/*
+!/.gitignore
+!/README.md
+!/.pi/
+/.pi/*
+!/.pi/extensions/
+/.pi/extensions/*
+!/.pi/extensions/roles.ts
+!/.pi/lib/
+/.pi/lib/*
+!/.pi/lib/goal-process.ts
+!/.pi/lib/roles-process.ts
+!/.pi/agents/
+/.pi/agents/*
+!/.pi/agents/developer.md
