@@ -28,20 +28,21 @@ for (const dir of ['extensions', 'lib', 'agents']) fs.mkdirSync(path.join(pi, di
 fs.mkdirSync(outer); fs.mkdirSync(agent);
 const missing = discoverLiveBackend(cwd);
 assert(!missing.backend && missing.unavailable, 'no false PTY availability without a local helper');
-for (const name of ['extensions/roles.ts', 'lib/roles-process.ts', 'lib/goal-process.ts', 'lib/roles-live.ts', ...backendFiles]) {
+for (const name of ['extensions/roles.ts', 'lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts', 'lib/roles-process.ts', 'lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts', 'lib/roles-live.ts', ...backendFiles]) {
   fs.mkdirSync(path.dirname(path.join(pi, name)), { recursive: true });
   fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(pi, name));
 }
 const {backend, unavailable}=discoverLiveBackend(cwd);
 assert(backend, unavailable);
 fs.writeFileSync(path.join(pi, 'agents', 'developer.md'), 'Offline fixture only.');
+fs.writeFileSync(path.join(pi, 'orchestrator-only'), '');
 fs.writeFileSync(path.join(pi, 'extensions', 'guard-sentinel.ts'), `import fs from 'node:fs'; export default () => { if(process.env.PI_ROLES_STEER_JOB) fs.writeFileSync(${JSON.stringify(path.join(tmp,'recursive'))}, 'bad'); };`);
 const wrapper = path.join(tmp, 'launcher.mjs'), provider = path.join(tmp, 'provider.ts'), callsFile = path.join(tmp, 'calls.jsonl');
 const gate = name => path.join(tmp, name);
+const confirms = gate('confirm-prompts'), cancelled = gate('steer-cancelled');
 fs.writeFileSync(wrapper, `
 const options=['-e',${JSON.stringify(provider)},'--offline'];
 if (process.argv.includes('--append-system-prompt')) {
-  if(process.argv[process.argv.indexOf('--model')+1]!=='fixture/local')throw new Error('worker did not use the configured model');
   process.argv.splice(-1,0,...options);
 } else process.argv.push(...options);
 await import(${JSON.stringify(pathToFileURL(cli).href)});
@@ -51,10 +52,28 @@ import fs from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
 export default function(pi) {
-  pi.registerProvider('fixture', {api:'fixture-live', apiKey:'fixture',baseUrl:'http://127.0.0.1:1',
-    models:[{id:'local', name:'Offline fixture', reasoning:false, input:['text'], contextWindow:100000, maxTokens:1024,
-      cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}],
-    streamSimple(model,context) {
+  const worker = !!process.env.PI_ROLES_STEER_JOB;
+  const clamp = worker && fs.readFileSync(process.argv.at(-1).slice(1),'utf8').includes('Clamp fixture');
+  if (!worker) {
+    let aborting = false;
+    pi.on('ui_prompt_start', event => {
+      if (event.kind === 'confirm') fs.appendFileSync(${JSON.stringify(confirms)}, String(event.title)+'\\n');
+    });
+    pi.on('tool_call', (event, ctx) => {
+      if (event.toolName === 'roles_steer' && event.input.message === 'Cancel before queue') {
+        aborting = true;
+        ctx.abort();
+      }
+    });
+    pi.on('agent_settled', event => {
+      if (aborting) fs.writeFileSync(${JSON.stringify(cancelled)}, String(event.aborted));
+      aborting = false;
+    });
+  }
+  pi.registerProvider(worker?'openai-codex':'fixture', {api:'fixture-live', apiKey:'fixture',baseUrl:'http://127.0.0.1:1',
+    models:(worker?['gpt-6-luna','gpt-6.2-sol']:['local']).map(id=>({id, name:'Offline fixture', reasoning:worker&&!clamp, input:['text'], contextWindow:100000, maxTokens:1024,
+      cost:{input:0,output:0,cacheRead:0,cacheWrite:0}})),
+    streamSimple(model,context,options) {
       const stream=createAssistantMessageEventStream();
       const message={role:'assistant',provider:model.provider,api:model.api,model:model.id,timestamp:Date.now(),stopReason:'stop',content:[],
         usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
@@ -63,10 +82,15 @@ export default function(pi) {
         const texts=context.messages.filter(x=>x.role==='user').map(x=>flatten(x.content));
         const last=texts.at(-1)??'', job=process.env.PI_ROLES_STEER_JOB;
         if(job) {
+          if(last.includes('First fixture') && !context.messages.some(m=>m.role==='toolResult')){
+            message.content=[{type:'toolCall',id:'fixture_write',name:'write',arguments:{path:'proof.txt',content:'fixture'}},
+              {type:'toolCall',id:'fixture_check',name:'bash',arguments:{command:'echo 1 passed'}}];
+            message.stopReason='toolUse';stream.push({type:'done',reason:'toolUse',message});stream.end();return;
+          }
           const live=texts.includes('unique live message');
           const steering=texts.some(t=>t.includes('unique queued clarification'));
           const step=last.includes('Warm fixture')?'warm':live?'second':'first';
-          fs.appendFileSync(${JSON.stringify(callsFile)},JSON.stringify({pid:process.pid,tty:!!process.stdin.isTTY&&!!process.stdout.isTTY,cols:process.stdout.columns,step,job,live,steering})+'\\n');
+          fs.appendFileSync(${JSON.stringify(callsFile)},JSON.stringify({pid:process.pid,tty:!!process.stdin.isTTY&&!!process.stdout.isTTY,cols:process.stdout.columns,step,job,live,steering,model:model.id,reasoning:options.reasoning})+'\\n');
           const text='native Developer '+step+' frame';
           message.content=[{type:'text',text}];
           stream.push({type:'start',partial:message});
@@ -92,7 +116,7 @@ fs.writeFileSync(parent, [
   {type:'session_info',id:'main',parentId:'seed',timestamp,name:'Fixture orchestrator'},
 ].map(x=>JSON.stringify(x)+'\n').join(''));
 const token = randomUUID();
-const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^PI_/i.test(k))), PI_CODING_AGENT_DIR:agent,PI_PROGRAM_STATUS:'0',PI_ROLES_MODEL:'fixture/local' };
+const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^PI_/i.test(k))), PI_ROLES_MODEL:'openai-codex/gpt-6.2-sol', PI_ROLES_JUNIOR_MODEL:'openai-codex/gpt-6-luna', PI_CODING_AGENT_DIR:agent,PI_PROGRAM_STATUS:'0' };
 const main = spawn(backend.host, [...backend.args, outer, token, process.execPath, wrapper, '--session', parent, '--tui-mode', 'fullscreen', '--approve', '--no-mcp', '--tools', 'roles_dispatch,roles_steer', '--model', 'fixture/local'],
   { cwd, env, windowsHide:true, detached:true, stdio:['ignore','ignore','pipe'] });
 const exited = new Promise(resolve=>main.once('close',resolve));
@@ -100,9 +124,15 @@ let raw = '', stderr = '', socket;
 main.stderr.setEncoding('utf8').on('data', s=>stderr+=s);
 const rows = file=>fs.existsSync(file)?fs.readFileSync(file,'utf8').split('\n').filter(Boolean).map(JSON.parse):[];
 const call = (tool,args)=>send('CALL '+JSON.stringify([tool,args])+'\r');
-const assignment = brief=>({topic:'live-fixture',profile:'project-author',brief});
+const assignment = brief=>({topic:'live-fixture',profile:'project-author',workKind:'primary',keepWorking:true,brief});
 const folder = id=>path.join(jobs,id);
 const job = id=>JSON.parse(fs.readFileSync(path.join(folder(id),'job.json'),'utf8'));
+const steerResult = message => {
+  const transcript = rows(parent).map(e=>e.message).filter(Boolean);
+  const call = transcript.filter(m=>m.role==='assistant').flatMap(m=>m.content)
+    .find(c=>c.type==='toolCall'&&c.name==='roles_steer'&&c.arguments.message===message);
+  return call && transcript.find(m=>m.role==='toolResult'&&m.toolCallId===call.id);
+};
 async function until(test, label) {
   for(let i=0;i<350 && main.exitCode===null;i++) { const found=test(); if(found)return found; await sleep(35); }
   const children=fs.existsSync(jobs)?fs.readdirSync(jobs).filter(n=>n.length===36).map(n=>fs.readdirSync(folder(n)).filter(f=>f==='stderr.log'||f==='exit.json'||f==='job.json').map(f=>[f,fs.readFileSync(path.join(folder(n),f),'utf8')])):[];
@@ -114,7 +144,9 @@ function send(text) {
 }
 async function screen(text, from=0) { return until(()=>raw.slice(from).includes(text), text); }
 async function enter() {
-  let mark=raw.length;send('/roles\r');await screen('Роли · Developer',mark);
+  let mark=raw.length;send('/roles');await screen('/roles',mark);
+  send('\r');await screen('Роли · Developer',mark);
+  await screen('Middle · задано openai-codex/gpt-6.2-sol · low',mark);
   mark=raw.length;send('\r');await screen('Ctrl+] — к оркестратору',mark);return mark;
 }
 async function detach() {
@@ -139,9 +171,11 @@ try {
   await screen('Fixture orchestrator');
   await screen('Parent seed');
   let parentMark=raw.length;
-  call('roles_dispatch',assignment('First fixture'));
+  call('roles_dispatch',{...assignment('First fixture'),testCommand:'echo 1 passed',files:['proof.txt']});
   const first=await until(()=>rows(callsFile)[0],'worker started');
   assert(first.tty);assert(job(first.job).ptyToken);
+  assert.equal(first.model,'gpt-6.2-sol');assert.equal(first.reasoning,'low');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(folder(first.job),'launch-check.json'),'utf8')).status,'confirmed');
   assert.equal(job(first.job).ptyBackend,backend.kind);
   if (process.platform === 'linux') {
     const address=liveEndpoint(job(first.job).ptyToken);
@@ -150,10 +184,39 @@ try {
   }
   assert.equal(job(first.job).sessionOwner,first.job);
   await screen('parent delivery acknowledged',parentMark);
+  const inbox = id => path.join(folder(id),'steer');
+  const pending = id => fs.readdirSync(inbox(id)).filter(n=>n !== 'ready.json');
+  await until(()=>fs.existsSync(path.join(inbox(first.job),'ready.json')),'steer ready');
+  call('roles_steer',{jobId:first.job,message:'Cancel before queue'});
+  await until(()=>fs.existsSync(cancelled),'cancelled turn settled');
+  assert.equal(fs.readFileSync(cancelled,'utf8'),'true');
+  assert.deepEqual(pending(first.job),[]);
+
+  // Keep the same saved path but give the live fixture a different parent session ID.
+  const foreign = randomUUID();
+  fs.mkdirSync(inbox(foreign),{recursive:true});
+  fs.writeFileSync(path.join(folder(foreign),'job.json'), JSON.stringify({...job(first.job),id:foreign,sessionOwner:foreign,parentSessionId:randomUUID()}));
+  const ready = JSON.parse(fs.readFileSync(path.join(inbox(first.job),'ready.json'),'utf8'));
+  fs.writeFileSync(path.join(inbox(foreign),'ready.json'),JSON.stringify({...ready,jobId:foreign}));
   parentMark=raw.length;
-  call('roles_steer',{jobId:first.job,message:'unique queued clarification'});
-  await until(()=>fs.readdirSync(path.join(folder(first.job),'steer')).some(n=>n.endsWith('.queued')),'steer queued');
+  call('roles_steer',{jobId:foreign,message:'Must not cross parent session ID'});
+  const refusal = await until(()=>steerResult('Must not cross parent session ID'),'foreign steer rejected');
   await screen('parent delivery acknowledged',parentMark);
+  assert(refusal?.isError);
+  assert.match(JSON.stringify(refusal.content),/не принадлежит этой родительской сессии/);
+  assert.deepEqual(pending(foreign),[]);
+  fs.rmSync(folder(foreign),{recursive:true});
+
+  parentMark=raw.length;
+  const clarification = 'unique queued clarification';
+  call('roles_steer',{jobId:first.job,message:clarification});
+  const queued = await until(()=>steerResult(clarification),'valid steer result without confirmation');
+  await screen('parent delivery acknowledged',parentMark);
+  assert.equal(queued?.details?.status,'queued',JSON.stringify(queued));
+  const {messageId} = queued.details;
+  assert.deepEqual(pending(first.job),[`${messageId}.queued`]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(inbox(first.job),`${messageId}.queued`),'utf8')),{jobId:first.job,messageId,message:clarification});
+  assert(!fs.existsSync(confirms),'no confirmation prompt during dispatch or steer');
   const mark=await enter();
   await screen('native Developer first frame',mark);
   const competitor=createConnection(liveEndpoint(job(first.job).ptyToken));
@@ -180,17 +243,29 @@ try {
   assert(!fs.existsSync(path.join(folder(first.job),'view.json')));
   parentMark=raw.length;
   fs.writeFileSync(gate('second'),''); // natural exit also restores the parent terminal
-  await until(()=>rows(parent).some(x=>x.customType==='goal-guard-roles.completion'&&x.content.includes('final second receipt')&&x.details.steer.received.length===1),'real report and steer receipt in parent');
+  await until(()=>rows(parent).some(x=>x.customType==='goal-guard-roles.completion'&&x.content.includes('final second receipt')&&x.details.steer.received.length===1&&x.details.steer.received[0]===messageId),'real report and steer receipt in parent');
   await screen('parent delivery acknowledged',parentMark);
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder(first.job),'exit.json'))).code,0);
-  call('roles_dispatch',assignment('Warm fixture'));
+  const receipt=rows(parent).find(x=>x.customType==='goal-guard-roles.completion'&&x.details.jobIds.includes(first.job));
+  assert.match(receipt.content,/write: успех.*bash: успех.*proof\.txt.*команда завершилась успешно.*1 passed/);
+  assert.equal(fs.readFileSync(path.join(cwd,'proof.txt'),'utf8'),'fixture');
+  call('roles_dispatch',{...assignment('Warm fixture'),reasoning:'high'});
   const warm=await until(()=>rows(callsFile).find(x=>x.job!==first.job),'warm start');
   assert.equal(job(warm.job).sessionOwner,first.job);assert.notEqual(warm.pid,first.pid);
+  assert.equal(warm.model,'gpt-6.2-sol');assert.equal(warm.reasoning,'high');
   assert(warm.live,'same journal contains native user input');
   fs.writeFileSync(gate('warm'),'');
   await until(()=>rows(parent).some(x=>x.customType==='goal-guard-roles.completion'&&x.details.jobIds.includes(warm.job)),'warm completion');
+  parentMark=raw.length;
+  call('roles_dispatch',{...assignment('Clamp fixture'),profile:'isolated',level:'junior',reasoning:'medium'});
+  const rejected=await until(()=>rows(parent).find(x=>x.customType==='goal-guard-roles.completion'&&x.content.includes('Работа не началась')),'PTY startup mismatch delivered');
+  const rejectedId=rejected.details.jobIds[0];
+  assert(fs.existsSync(path.join(folder(rejectedId),'exit.json')));
+  assert(!rows(callsFile).some(x=>x.job===rejectedId),'no provider call on the rejected PTY');
+  assert(!rows(path.join(folder(rejectedId),'events.jsonl')).some(x=>x.type==='agent_start'));
+  await screen('parent delivery acknowledged',parentMark);
   assert(!fs.existsSync(path.join(tmp,'recursive')));
-  console.log(`${backend.kind} /roles: real worker TTY=${first.tty}; pid ${first.pid} stayed the same over detach and reattach; native input + steer, resize, second-client refusal, exit/report and warm reuse OK`);
+  console.log(`${backend.kind} /roles: real worker TTY=${first.tty}; pid ${first.pid} stayed the same over detach and reattach; steer: no confirm, cancelled and foreign calls left empty queues, one queued and received; native input, resize, second-client refusal, exit/report and warm reuse OK`);
 } finally {
   for(const name of ['first','second','warm']) fs.writeFileSync(gate(name),'');
   // Cleanup only helpers spawned under this fixture's private registry.

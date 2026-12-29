@@ -24,7 +24,7 @@ export function discoverLiveBackend(cwd: string): { backend?: LiveBackend; unava
     const host = path.join(dir, "bin", "Release", "net6.0", "RolesPty.exe");
     return fs.statSync(host, { throwIfNoEntry: false })?.isFile()
       ? { backend: { host, args: [], kind: "conpty" } }
-      : { unavailable: "Не собран локальный RolesPty.exe: dotnet build .pi/bin/roles-pty/RolesPty.csproj -c Release." };
+      : { unavailable: "Не собран локальный RolesPty.exe (см. PI_ROLES.md)." };
   }
   if (process.platform === "linux") {
     const helper = path.join(dir, "linux.py");

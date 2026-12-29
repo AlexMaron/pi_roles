@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {developerShellIssue as issue,tempEnv} from '../lib/roles-shell.ts';
+
+// Dangerous strings are inputs to the preflight, never evaluated.
+test('Developer: reject destructive shell operations in compounds and inline interpreters',()=>{
+  for(const cmd of [
+    'diff a b && echo IDENTICAL; rm -rf D:/tmp_revert /tmp/reader_fixed.py /tmp/revert_check.py',
+    'rm -r "$PI_JOB_TMP"','rm -fr -- /tmp/x','/bin/rm --recursive --force x',
+    'bash -c "rm -R x"','cmd.exe /c rd /s /q x','find src -delete',
+    'powershell -NoProfile -Command "Remove-Item -Path D:/tmp_revert -Force -Recurse"',
+    'pwsh -c "Get-ChildItem x | del -Recurse"','[System.IO.Directory]::Delete($p,$true)',
+    `python -c "import shutil; shutil.rmtree('x')"`,
+    `python - <<'PY'\nfrom shutil import rmtree\nrmtree('x')\nPY`,
+    `python -c "import os; os.remove('code.py')"`,
+    `python -c "from pathlib import Path; Path('x').unlink()"`,
+    `node -e "require('fs').rmSync('x',{recursive:true})"`,
+    'git clean -fdx','rm -- "$PI_JOB_TMP/../outside"','rm -- "$PI_JOB_TMP/*"',
+  ])assert.equal(issue(cmd,'unused'),'delete',cmd);
+});
+
+test('Developer: working sources cannot be substituted by common shell writes',()=>{
+  for(const cmd of [
+    'cp /tmp/x src/code.py && pytest; cp /tmp/backup src/code.py',
+    'mv saved.py src/code.py','git restore -- src/code.py','git reset --hard',
+    'sed -i "s/a/b/" a.py','cat > src/a.py','echo text >> "src/a.py"','echo text | tee src/a.py',
+    'pwsh -c "Copy-Item x src/a.py"','Set-Content -Path src/a.py -Value x',
+    `python -c "open('src/a.py','wb').write(b'')"`,
+    `python -c "import pathlib; pathlib.Path('x').write_text('')"`,
+    `python -c "import shutil; shutil.copy2('a','b')"`,
+    `python -c "import os; os.replace('a','b')"`,
+    `node -e "fs.writeFileSync('src/a.py','x')"`,
+  ])assert.equal(issue(cmd,'unused'),'replace',cmd);
+});
+
+test('Developer: tests, reads, stderr merging and native temporary fixtures remain usable',()=>{
+  for(const cmd of [
+    'project/.venv/Scripts/python.exe -B -m pytest -q project/scripts/afk/test_stage.py',
+    'cd D:/AdbAutoPlayer-data && project/.venv/Scripts/python.exe -m pytest 2>&1 | tail -8',
+    'node --test tests/*.mjs','git diff -- src/code.py','rg -n "rm -rf" src/code.py',
+    'test -f src/code.py && grep needle src/code.py >/dev/null',
+    `python -c "import copy; print(copy.deepcopy({}))"`,
+    `python -c "import tempfile; print(tempfile.TemporaryDirectory())"`,
+    `python -c "print(open('src/code.py', 'r').read())"`,
+  ])assert.equal(issue(cmd,'unused'),undefined,cmd);
+});
+
+test('Developer temporary roots: unique, never adopted; cleanup only of one own leaf',t=>{
+  const base=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'roles temp ')));
+  t.after(()=>fs.rmSync(base,{force:true,recursive:true}));
+  const a=path.join(base,'a'),b=path.join(base,'b');fs.mkdirSync(a);fs.mkdirSync(b);
+  const env=tempEnv(a),other=tempEnv(b);assert.notEqual(env.TMPDIR,other.TMPDIR);assert.throws(()=>tempEnv(a));
+  const own='rm -- "$PI_JOB_TMP/foo.py"';
+  assert.equal(issue(own,a,env),undefined);assert.equal(issue(own,a,other),'delete');
+  assert.equal(issue('cp src/code.py "${PI_JOB_TMP}/foo.py"',a,env),undefined);
+  for(const cmd of ['rm -rf "$PI_JOB_TMP/foo.py"','rm -- $PI_JOB_TMP/foo.py','rm -- "$PI_JOB_TMP/."','rm -- "$PI_JOB_TMP/../x"','rm -- "$PI_JOB_TMP/dir/x"','rm -- "$PI_JOB_TMP/*"','rm -- "$PI_JOB_TMP/foo.py"; echo ok','PI_JOB_TMP=/tmp; '+own])assert.equal(issue(cmd,a,env),'delete',cmd);
+  const file=path.join(env.TMP,'foo.py');fs.writeFileSync(file,'ok');assert.equal(issue(own,a,env),undefined);
+  fs.linkSync(file,path.join(other.TMP,'other'));assert.equal(issue(own,a,env),'delete');
+  assert.equal(issue('cp src/code.py "$PI_JOB_TMP/foo.py"',a,env),'replace');
+  fs.unlinkSync(file);fs.mkdirSync(file);assert.equal(issue(own,a,env),'delete');
+});

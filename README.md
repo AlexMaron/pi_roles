@@ -1,24 +1,36 @@
 # Pi Roles
 
-`/roles` lets a Pi orchestrator delegate work to background Developer sessions, see their progress without taking over their context, and receive completed reports. It runs without Goal Guard; the public `pi_goal_guard` integration is optional.
+`/roles` lets a Pi orchestrator delegate work to background Developer sessions, see their progress without taking over their context, and receive completed reports. It runs independently. Optional [Pi Plan](https://github.com/AlexMaron/pi_plan) integration uses the `work:control` and `work:restore` events. These replace the previous Goal Guard wait protocol.
 
 ## Install and select a model
 
-Use Pi 1.10.0 or later. From the target project root, copy the following files (Bash or Git Bash; set `src` to your checkout):
+Tested with Pi 1.12.0. From the target project root, copy the following files (Bash or Git Bash; set `src` to your checkout):
 
 ```sh
 src=/path/to/pi_roles
 for f in .pi/extensions/roles.ts .pi/lib/goal-process.ts .pi/lib/roles-process.ts \
-         .pi/lib/roles-live.ts .pi/agents/developer.md .pi/bin/roles-pty/Program.cs \
+         .pi/lib/roles-live.ts .pi/lib/model-activity.ts .pi/lib/roles-profiles.ts \
+         .pi/lib/roles-shell.ts .pi/lib/roles-stage.ts .pi/lib/roles-work.ts \
+         .pi/agents/developer.md .pi/bin/roles-pty/Program.cs \
          .pi/bin/roles-pty/RolesPty.csproj .pi/bin/roles-pty/linux.py; do
   mkdir -p "$(dirname "$f")"
   cp "$src/$f" "$f"
 done
 ```
 
-If using `pi_goal_guard`, replace its bundled `roles.ts` with this one and use the helpers from this release; don't load two copies. Start Pi in the trusted project and use a saved session. After the files change, run `/reload`.
+Load only one copy. Start Pi in a trusted project and use a saved session. After updating the files, run `/reload`. Do not replace existing project policies or local credentials.
 
-Before starting Pi, set `PI_ROLES_MODEL` to the exact `provider/model` of an available, authenticated model. It must work in a child Pi without custom provider extensions. There is no default or fallback to the orchestrator model. `GG_ROLES_MODEL` is accepted when `PI_ROLES_MODEL` is unset. Changing models requires a new topic or an `isolated` assignment; warm reuse does not silently switch models.
+For the single-model setup, set `PI_ROLES_MODEL` to an authenticated `provider/model` available in a child Pi. `GG_ROLES_MODEL` is accepted when unset. An optional `PI_ROLES_JUNIOR_MODEL` selects a separate Junior route. Use a new topic for a different task. No provider credentials are included in this repository.
+
+## Team profiles
+
+Use `/roles settings` to edit LOW, MIDDLE and HIGH independently. Select available models, reasoning, parallel limits and context for each enabled class. The presets include example model IDs; replace unavailable routes before dispatch. Save with Ctrl+S. `/roles profile low|middle|high` switches the active team without restarting running jobs. A saved `.pi/roles-profiles.json` takes precedence over the single-model setup.
+
+Profiled workers check the project's local `.pi/project-safety.json`. For a new project with only root stop markers the schema is `{"stopDirectories":["."],"readOnlySessions":[]}`. Configure all actual stop directories and read-only sessions. Missing or invalid policy blocks profiled dispatch. Special device routes require separate project-specific grants and runner files; none are supplied or required for coding.
+
+- **Fresh** starts each assignment in a new session. **Shared task** retains context for sequential steps of one compatible topic after the previous receipt. The implicit default is Shared task for Sol 6.2 and Fresh otherwise. Use `isolated` for independent reviews.
+- Supply `files` including tests, `criteria` and `testCommand`. Parallel assignments require different topics and disjoint file lists. The registry checks reservations under lock; native `edit` and `write` enforce the declared paths. Workers share the checkout. Shell preflight is not a sandbox.
+- `keepWorking:true` lets the orchestrator dispatch another independent assignment. With spare capacity, `soloReason` can explain why no other branch is ready. A report is not acceptance.
 
 ## Native terminals
 
@@ -44,12 +56,16 @@ Neither host requires tmux. Without a usable host, new assignments run in JSON m
 - **M** from the list or read-only view (or `/roles main`) selects another saved main session in this project. `/roles back` returns from an opened Developer session to its orchestrator. Main-session ownership is detectable only when the other Pi has loaded this extension.
 - `roles_steer({jobId, message})` queues a clarification for the exact active job, not its `sessionOwner`. The worker picks it up at a turn boundary. `queued` is not receipt; the final notice distinguishes messages recorded in the worker session from unconfirmed ones. An old worker started without the handler cannot be steered.
 
-Reports are delivered to their saved parent without opening Developer's session. Delivery is not acceptance. With public Goal Guard loaded, `roles_dispatch` can yield to its event-driven wait unless `keepWorking` is set. Windows checks process start identity to distinguish reused PIDs; elsewhere PID-only observations are conservative.
+Reports are delivered to their saved parent without opening Developer's session. Delivery is not acceptance. For a Plan-owned assignment, delivery while its controller is inactive persists the report without waking the model. Resume Plan explicitly. Windows checks process start identity to distinguish reused PIDs; elsewhere PID-only observations are conservative.
 
 Developer processes run with your OS permissions and inherited environment. Profiles scope history reuse, not OS access. Only delegate authorized work in trusted projects, and keep credentials and private data out of briefs, titles, and clarifications.
 
 Offline smoke from this checkout (build the host first on Windows):
 
 ```sh
-node .pi/tests/roles-live-attach.mjs /path/to/node_modules/@earendil-works/pi-coding-agent/dist/cli.js
+cli=/path/to/node_modules/@earendil-works/pi-coding-agent/dist/cli.js
+node --test .pi/tests/roles-*.test.mjs
+node .pi/tests/roles-warm.mjs "$cli"
+node .pi/tests/roles-notify.mjs "$cli" # optionally append the pi_plan checkout path
+node .pi/tests/roles-live-attach.mjs "$cli"
 ```
