@@ -16,9 +16,10 @@ const cwd = path.join(tmp, 'work'), profile = path.join(tmp, 'profile'), session
 const pi = path.join(cwd, '.pi'), setup = path.join(tmp, 'terminal.cjs');
 const dir = path.join(profile, 'goal-guard-roles', createHash('sha256').update(process.platform === 'win32' ? cwd.toLowerCase() : cwd).digest('hex'));
 for (const name of [sessions, path.join(pi,'extensions'), path.join(pi,'lib')]) fs.mkdirSync(name,{recursive:true});
-for (const name of ['extensions/roles.ts','lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts','lib/roles-process.ts','lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts','lib/roles-live.ts']) fs.copyFileSync(new URL('../'+name,import.meta.url),path.join(pi,name));
+for (const name of ['extensions/roles.ts','lib/roles-monitor.ts','lib/roles-brief.ts','lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts','lib/roles-worktree.ts','lib/roles-process.ts','lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts','lib/roles-live.ts']) fs.copyFileSync(new URL('../'+name,import.meta.url),path.join(pi,name));
 fs.writeFileSync(setup, 'process.stdin.isTTY=process.stdout.isTTY=true; process.stdout.columns=112; process.stdout.rows=26;');
 fs.writeFileSync(path.join(pi,'extensions','fixture-work.ts'), `export default pi => {
+  pi.events.on('work:backlog', q=>{if(q.inspect)q.reply({key:'fixture-plan',tasks:['D']});});
   pi.registerCommand('fixture-work', { description: 'Check that retired report integration is absent', handler: (_args, ctx) => {
     let work;
     pi.events.emit('goal-guard-roles.parent-work.v1', { cwd: ctx.cwd, parent: ctx.sessionManager.getSessionFile(),
@@ -41,7 +42,7 @@ function makeSession(file, name, receipt = false) {
   return id;
 }
 const parentSessionId=makeSession(parent,'Origin main',true);
-makeSession(other,'Second main');
+const secondId=makeSession(other,'Second main');
 makeSession(journal,'Developer journal');
 // Historical shape: receipt exists, bare PID names the fixture runner, no exit
 // or exact process identity. The receipt must not turn into a lease release.
@@ -50,6 +51,12 @@ const assistant = {api:'fixture',provider:'fixture',model:'fixture',stopReason:'
 const makeEntry=(id,parentId,message)=>({type:'message',id,parentId,timestamp,message:{...(message.role==='assistant'?assistant:{}),...message,timestamp:now}});
 const text=(value)=>({type:'text',text:value});
 const append=(file,obj)=>fs.appendFileSync(file,JSON.stringify(obj)+'\n');
+const slot={enabled:true,parallel:2,model:'fixture/local',reasoning:'low'};
+const team={junior:slot,middle:{...slot,enabled:false},senior:{...slot,enabled:false}};
+const cfg={active:'low',profiles:{low:team,middle:team,high:team}};
+const queueKey=createHash('sha256').update(JSON.stringify([secondId,'fixture-plan','low',team])).digest('hex');
+const queued=(taskId,topic)=>({taskId,assignment:{topic,profile:'project-author',level:'junior',shortTitle:'Ready '+topic,brief:'Full brief '+topic+'\n'+('long example\n').repeat(25),files:['example.py'],criteria:['input => output'],testCommand:'check-final'}});
+append(other,{type:'custom',id:'queue',parentId:'name',timestamp,customType:'goal-guard-roles.briefs.v1',data:{key:queueKey,items:[queued('D','one'),queued('X','obsolete'),queued('D','two')]}});
 append(parent,{type:'custom',id:'model-end',parentId:'seen',timestamp,customType:'roles.model-call.v1',data:{id:'arbitrary-call',role:'Helper:code-read',provider:'new-provider',model:'future-model:free',phase:'stop'}});
 append(journal,makeEntry('assistant','name',{role:'assistant',content:[{type:'thinking',thinking:'NEVER_SHOW_REASONING'},text('earliest developer answer'),
   {type:'toolCall',name:'bash',id:'call',arguments:{command:'fixture-cmd --flag value'}}]}));
@@ -93,6 +100,10 @@ try {
   fs.writeFileSync(path.join(activeFolder,'job.json'),JSON.stringify({id:activeId,parent,parentSessionId,created:now,pid:process.pid,brief:'Проверить активное поручение'}));
   await wait(()=>has('Origin main')&&screen.some(line=>line?.startsWith('Developer: 1 · Проверить активное поручение · ответ не подтверждён')),'mixed footer shows exactly the undelivered active job');
   assert(!has('Проверить навигацию')&&!has('выход не подтверждён'));
+  fs.writeFileSync(path.join(pi,'roles-profiles.json'),JSON.stringify(cfg));
+  await wait(()=>screen.some(line=>line?.includes('Queue 0/2 · Проверить активное поручение')&&!line.includes('Developer:')),'profile slots replace redundant Developer count, keep title');
+  fs.unlinkSync(path.join(pi,'roles-profiles.json'));
+  await wait(()=>has('Developer: 1 · Проверить активное поручение'),'standalone count restored');
   fs.rmSync(activeFolder,{recursive:true}); // Remove only the synthetic active fixture.
   await wait(()=>!screen.some(line=>line?.startsWith('Developer:')),'footer hidden with only the delivered job left');
   send('/fixture-work\r');
@@ -203,19 +214,66 @@ try {
   send('\x1b[B\r');
   await wait(()=>has('• Second main')&&!has('• Developer interactive'),'back to second main');
   assert(!fs.existsSync(path.join(folder,'view.json')),'interactive lease released');
+  fs.writeFileSync(path.join(pi,'roles-profiles.json'),JSON.stringify(cfg));
+  await wait(()=>has('Queue 2/2'),'queue footer on current branch');
+  send('/roles queue\r');await wait(()=>has('Готовые брифы')&&has('D · junior · Ready two'),'queue command');
+  assert(!has('Ready obsolete'));send('\x1b[B\r');await wait(()=>has('Full brief two'),'enter opens correct brief');
+  send('\x1b[B'.repeat(30));await wait(()=>has('check-final')&&has('example.py')&&has('input => output'),'scroll to criteria and check');
+  send('\x1b');await wait(()=>has('Готовые брифы'),'back from brief');send('\x1b');await wait(()=>!has('Готовые брифы'),'close queue');
   send('/roles\r');
-  await wait(()=>has('Роли · Developer: 0 работают / 2')&&has('Profile ·')&&has('Settings ·'),'completed jobs and team menu');
+  await wait(()=>has('Роли · Developer: 0 работают / 2')&&has('Profile ·')&&has('Settings ·')&&has('[Q]'),'completed jobs and team menu');
+  send('q');await wait(()=>has('Готовые брифы')&&has('Ready one'),'queue via menu');
+  send('\x1b');await wait(()=>has('Роли · Developer: 0 работают / 2'),'back from queue');
   send('p');await wait(()=>has('Roles · Profile')&&has('Сбалансированный'),'quick profile selector');
   send('\x1b');await wait(()=>has('Роли · Developer: 0 работают / 2'),'back from profiles');
   send('s');await wait(()=>has('Roles Settings'),'settings via menu');
   send('\x1b');await wait(()=>has('Роли · Developer: 0 работают / 2'),'back from settings');
-  send('\x1b[B\x1b[B\x1b[B\x1b[B\r');
+  send('\x1b');await wait(()=>!has('Роли · Developer:'),'close menu before queue clear');
+  const jobsBefore=fs.readdirSync(dir),jobBefore=fs.readFileSync(path.join(folder,'job.json'),'utf8');
+  send('/roles queue clear\r');await wait(()=>has('Очередь очищена: снято брифов — 2')&&has('Queue 0/2'),'clear only prepared work');
+  send('/roles queue clear\r');await wait(()=>has('Очередь уже пуста'),'idempotent clear');
+  const records=fs.readFileSync(other,'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.customType==='goal-guard-roles.briefs.v1');
+  assert.equal(records.length,2);assert.deepEqual(records.at(-1).data,{key:queueKey,items:[]});
+  assert.deepEqual(fs.readdirSync(dir),jobsBefore);assert.equal(fs.readFileSync(path.join(folder,'job.json'),'utf8'),jobBefore);
+  send('/roles queue\r');await wait(()=>has('В запасе нет готовых брифов')&&!has('Ready one'),'cleared queue view');
+  send('\x1b');await wait(()=>!has('В запасе нет готовых брифов'),'exit empty queue');
+  send('/roles\r');await wait(()=>has('Роли · Developer: 0 работают / 2'),'return to menu after clear');
+  send('\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r');
   await wait(()=>has('• Developer interactive'),'direct entry into completed Developer still works');
   send('/roles\r');
   await wait(()=>has('Роли · Developer')&&has('Оркестратор'),'Developer roster before return');
   send('o');
   await wait(()=>has('• Origin main'),'O returns to the orchestrator');
+  send('/roles queue\r');await wait(()=>has('Queue 0/2')&&has('В запасе нет готовых брифов'),'no other parent briefs');assert(!has('Ready two'));send('\x1b');
   assert(!fs.existsSync(path.join(folder,'view.json')),'return to orchestrator releases interactive lease');
+  // Two TUI processes, same project and same profile. Only the second opts out.
+  await wait(()=>!has('В запасе нет готовых брифов')&&has('Queue 0/2'),'original footer');
+  const teamFile=path.join(pi,'roles-profiles.json'),teamBefore=fs.readFileSync(teamFile,'utf8');
+  const openPeer=()=>{
+    peer=spawn(process.execPath,['--require',setup,cli,'--session',other,'--tui-mode','fullscreen',...flags],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
+    peerClosed=new Promise(resolve=>peer.once('close',resolve));let seen='';
+    for(const stream of [peer.stdout,peer.stderr])stream.setEncoding('utf8').on('data',s=>seen+=stripVTControlCharacters(s));
+    return text=>text?seen.includes(text):seen.slice(-850);
+  };
+  const pendingId=randomUUID(),pendingDir=path.join(dir,pendingId);fs.mkdirSync(pendingDir);
+  fs.writeFileSync(path.join(pendingDir,'job.json'),JSON.stringify({id:pendingId,parent:other,parentSessionId:secondId,created:Date.now(),pid:null,starting:true,brief:'Pending before toggle'}));
+  const passiveReceipts=()=>fs.readFileSync(other,'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.customType==='goal-guard-roles.completion'&&e.details.workResult===pendingId);
+  let peerHas=openPeer();await wait(()=>peerHas('Queue 0/2')&&peerHas('Pending before toggle'),'peer started with team');
+  peer.stdin.write('/roles off\r');await wait(()=>peerHas('Roles отключён'),'peer disabled Roles');
+  send('/roles\r');await wait(()=>has('Роли · Developer')&&has('Queue 0/2'),'first session still has its team');send('\x1b');
+  assert.equal(fs.readFileSync(teamFile,'utf8'),teamBefore);
+  assert(!fs.readFileSync(parent,'utf8').includes('goal-guard-roles.session-mode.v1'));
+  await wait(()=>fs.readFileSync(other,'utf8').includes('goal-guard-roles.session-mode.v1'),'off entry flushed');
+  fs.writeFileSync(path.join(pendingDir,'exit.json'),JSON.stringify({code:1}));
+  await wait(()=>passiveReceipts().length,'passive report delivered while off');
+  assert.equal(passiveReceipts()[0].details.passive,true);assert(!peerHas('Unknown provider'));
+  peer.kill();await peerClosed;
+  peerHas=openPeer();await wait(()=>peerHas('Second main'),'reopened peer');await sleep(450);
+  peer.stdin.write('/roles\r');await wait(()=>peerHas('Roles отключён')||peerHas('Роли · Developer'),'reopened peer answered');
+  assert(peerHas('Roles отключён'),peerHas());
+  assert(!peerHas('Queue 0/2'));peer.stdin.write('/roles on\r');await wait(()=>peerHas('Queue 0/2'),'reenabled only second session');
+  assert.equal(passiveReceipts().length,1);assert.equal(fs.readFileSync(teamFile,'utf8'),teamBefore);peer.kill();await peerClosed;
+  console.log('Roles mode: independent simultaneous TUIs, profile unchanged, off survives restart and on restores footer.');
   assert.doesNotMatch(stderr+screen.join('\n'),/Failed to load extension|extension error/i);
   console.log('roles navigation: receipted legacy PID is uncertain, no external report wait, lease retained; warm owner, explicit entry, read-only view, O/M return');
 } finally {

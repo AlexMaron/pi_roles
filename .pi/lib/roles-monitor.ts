@@ -1,0 +1,113 @@
+import {createHash} from 'node:crypto';
+import {statSync,writeFileSync,readFileSync,unlinkSync} from 'node:fs';
+import {resolve} from 'node:path';
+import type {TurnEndEvent} from '@earendil-works/pi-coding-agent';
+
+const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const reads=new Set(['read','ls','find','grep','code_graph','mcp__cgc__find_code','mcp__cgc__analyze_code_relationships','bash','powershell']);
+// Repeated denials can have different arguments. Preserve distinct diagnostics
+// (notably test failures); never classify just on exit status or tool name.
+function diagnostic(tool:string,content:unknown,args:any){
+  const text=Array.isArray(content)?content.map(x=>x.text??'').join('\n').trim():'';
+  if(!text)return digest([tool,args]);
+  const cmd=/^(bash|powershell)$/.test(tool)?String(args?.command??'').trim().split(/\s+/)[0]:'';
+  const msg=text.replace(/\x1b\[[0-9;]*m/g,'').replace(/\b(in |took )\d+(?:\.\d+)?s\b/g,'$1<s>');
+  return digest([tool,cmd,msg]);
+}
+// Passive, per-call silence detection. No command text, polling or automatic abort.
+export const QUIET_FILE='tool-quiet.json';
+export function quietTools(folder:()=>string|undefined,ms=300_000){
+  const active=new Map<string,ReturnType<typeof setTimeout>>();
+  const silent=new Map<string,{at:number;tool:string}>();
+  function publish(){
+    const dir=folder();if(!dir)return;
+    const file=resolve(dir,QUIET_FILE),first=silent.values().next().value;
+    try{if(first)writeFileSync(file,JSON.stringify({...first,ms}),{mode:0o600});else unlinkSync(file);}catch{/* advisory only */}
+  }
+  function end(id:string){clearTimeout(active.get(id));active.delete(id);if(silent.delete(id))publish();}
+  function start(id:string,tool='tool'){
+    end(id);const dir=folder();if(!dir)return;
+    const timer=setTimeout(()=>{
+      if(folder()===dir){silent.set(id,{at:Date.now(),tool});publish();}
+    },ms);timer.unref();active.set(id,timer);
+  }
+  return {start,update(id:string,tool?:string){if(active.has(id))start(id,tool);},end,clear(){for(const id of active.keys())end(id);}};
+}
+export function quietAlert(file:string){
+  try{
+    const {at,tool}=JSON.parse(readFileSync(file,'utf8'));
+    const elapsed=Date.now()-at;
+    if(!Number.isFinite(elapsed)||elapsed<300000)return;
+    const name=['bash','powershell','read','grep','find','ls','code_graph','edit','write'].includes(tool)?tool:'инструмент';
+    return `${name}: ${5+Math.floor(elapsed/60000)} мин без обновлений. Длительность не доказывает зависание. Сверь последний вызов и результат, при необходимости передай уточнение. Не дублируй поручение, не опрашивай статус.`;
+  }catch{return;}
+}
+export function stopSummary(file:string){
+  try{
+    const s=JSON.parse(readFileSync(file,'utf8'));
+    if(s.kind!=='tests'||![s.repeats,s.passed,s.seconds,s.errors].every(Number.isFinite))return '';
+    return `Одна команда pytest: ${s.repeats} раз по ${s.passed} passed за ${s.seconds} с без правок; ошибок инструментов за период: ${s.errors}. Это не подтверждение финальной команды. Проверь сохранённую реализацию, не заказывай переписывание без конкретного пробела. `;
+  }catch{return '';}
+}
+export function loopMonitor(){
+  let previous='',failed=0,warned=false;
+  const turns:{hash:string;turn:number;failure:boolean}[]=[];
+  const tests=new Map<string,{hash:string;turn:number;first:number;at:number;count:number}>();
+  let level=0,errors=0,step=0;
+  function reset(){turns.length=0;failed=0;warned=false;tests.clear();level=errors=0;}
+  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean)=>{
+    const m=event.message,results=event.toolResults;
+    const calls=m?.role==='assistant'?m.content.filter(c=>c.type==='toolCall'):[];
+    if(!results?.length||results.length!==calls.length||results.some((r,i)=>r.toolCallId!==calls[i].id||r.toolName!==calls[i].name||(!r.isError&&!reads.has(r.toolName)))){reset();return;}
+    let stamp:string;
+    try{stamp=digest(files.map(file=>{const st=statSync(resolve(cwd,file),{throwIfNoEntry:false});return st&&[st.size,st.mtimeMs,st.ctimeMs];}));}catch{reset();return;}
+    if(previous!==stamp)reset();previous=stamp;
+    step++;
+    for(const [k,v] of tests)if(step-v.turn>6)tests.delete(k);
+    errors+=results.filter(r=>r.isError).length;
+    if(results.length===1&&['bash','powershell'].includes(results[0].toolName)){
+      const r=results[0],cmd=String(calls[0].arguments.command??'');
+      if(/(?:^|[\s/\\])pytest(?:\.exe)?(?:\s|$)/i.test(cmd)){
+        const text=r.content.map(x=>x.type==='text'?x.text:'').join('\n').trim().replace(/\b(in |took )\d+(?:\.\d+)?s\b/g,'$1<s>');
+        const pass=text.match(/\b([1-9]\d*) passed\b/);
+        if(!pass||r.isError||/\b[1-9]\d* (?:failed|errors?)\b/i.test(text)){
+          tests.clear();level=errors=0; // keep generic detection of repeated test failures
+        }else{
+        const key=digest(cmd),hash=digest(text),old=tests.get(key);
+        if(old&&old.hash!==hash)reset();
+        const row=tests.get(key)??{hash,turn:step,first:event.turnIndex,at:Date.now(),count:0};
+        row.turn=step;row.count++;tests.set(key,row);turns.length=0;failed=0;
+        const cycle={kind:'tests',first:row.first,last:event.turnIndex,repeats:row.count,passed:Number(pass[1]),seconds:Math.floor((Date.now()-row.at)/1000),errors};
+        if(row.count>=6)return {stop:cycle};
+        if(row.count>=5&&level<5){level=5;return {warning:'Пять одинаковых успешных прогонов без правок. Заверши работу и дай итоговый отчёт сейчас. Не повторяй тесты; явно укажи непроверенное.',...cycle};}
+        if(row.count>=3&&level<3){level=3;return {warning:'Три одинаковых успешных прогона без правок. Не повторяй проверку; сверь бриф и представь результат.',...cycle};}
+        return;
+        }
+      }
+    }
+    const failure=results.every(r=>r.isError);
+    failed=failure?failed+1:0;
+    const hash=digest(results.map((r,i)=>r.isError?diagnostic(r.toolName,r.content,calls[i].arguments):[r.toolName,calls[i].arguments,r.content]));
+    turns.push({hash,turn:event.turnIndex,failure});
+    const n=turns.length;
+    for(let period=1;period*2<=n;period++){
+      let i=n-1;while(i>=period&&turns[i].hash===turns[i-period].hash)i--;
+      const repeats=Math.floor((n-1-i)/period)+1;
+      if(repeats<2)continue;
+      const errors=turns.slice(n-period).some(t=>t.failure);
+      // Keep the established three-cycle post-compaction bound. Before
+      // compaction allow a second chance and ordinary re-reads during work.
+      const limit=compacted?3:6;
+      const cycle={period,first:turns[n-period*repeats].turn,last:event.turnIndex};
+      if(repeats>=limit)return {stop:cycle};
+      if(repeats===(compacted?2:3)&&!warned){
+        warned=true;
+        return {warning:errors?'Повторяется та же ошибка. Не меняй только аргументы: проверь причину и выбери другой разрешённый способ.':'Повторяются те же действия с тем же результатом. Используй уже полученные данные или смени способ.',...cycle};
+      }
+      if(repeats===limit-1&&warned)return {notify:true,...cycle};
+    }
+    // Distinct failures alone are not proof of a cycle. Report once, do not abort.
+    if(failed===8)return {notify:true,first:turns[n-failed].turn,last:event.turnIndex};
+    if(!failure&&!turns.slice(-3,-1).some(t=>t.hash===hash))warned=false;
+  };
+}

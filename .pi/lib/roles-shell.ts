@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 export const blockNames={
+  rootSearch:'поиск от корня файловой системы или диска запрещён; ищи в project/... или от . в рабочей копии',
   delete:'удаление вне безопасной очистки',
   replace:'подмена или запись файлов через shell',
   indirect:'опасное косвенное выполнение',
@@ -31,11 +32,37 @@ function tempLeaf(arg:string,folder:string,env:NodeJS.ProcessEnv){
   }catch{return false;}
 }
 
+export function searchRoot(value:unknown){
+  if(typeof value!=='string')return false;
+  const p=value.replaceAll('\\','/').replace(/\/+$/,'');
+  return value.length>0&&(!p||/^(?:[a-z]:|\/[a-z]|\/mnt\/[a-z])$/i.test(p));
+}
+function globalSearch(raw:string){
+  // Examine operands, not the pattern in `grep / src` or `find . -path /`.
+  for(const m of raw.matchAll(/(?:^|[\s;&|(`"'])(?:[\w.:/\\-]+[/\\])?(find|rg|grep|egrep|fgrep|get-childitem|gci)(?:\.exe)?[ \t]+([^;&|`\r\n)]*)/gi)){
+    const op=m[1].toLowerCase(),args=(m[2].match(/"[^"]*"|'[^']*'|[^\s]+/g)??[]).map(x=>x.replace(/['"]/g,''));
+    let pattern=op!=='find'&&!['gci','get-childitem'].includes(op),skip=false;
+    for(const arg of args){
+      if(skip){skip=false;continue;}
+      if(op==='find'&&arg.startsWith('-')&&!/^-(?:[HLP]|O\d+|-)$/.test(arg))break;
+      if(arg==='--files')pattern=false;
+      if(arg.startsWith('-')){
+        if(/^(?:-e|--regexp|-f|--file)$/.test(arg)){pattern=false;skip=true;}
+        if(/^(?:-g|--glob|-t|--type|-A|-B|-C|-m|--max-depth)$/.test(arg))skip=true;
+        continue;
+      }
+      if(pattern){pattern=false;continue;}
+      if(searchRoot(arg))return true;
+    }
+  }
+  return false;
+}
 export function developerShellIssue(command:string,folder:string,env:NodeJS.ProcessEnv=process.env):Block|undefined{
   const raw=command.trim().replace(/\\\r?\n/g,'');
   // No command can precede these exceptions, including a variable assignment.
   const single=raw.match(/^(?:rm(?:[ \t]+-f)?(?:[ \t]+--)?|cp(?:[ \t]+--)?[ \t]+[\w./:+][\w./:+-]*)[ \t]+("[^"\r\n]+")$/);
   if(single&&tempLeaf(single[1],folder,env))return;
+  if(globalSearch(raw.replace(/^(\s*(?:rg|grep|git grep)\s+(?:-\w+\s+)*)(?:"[^"$`]*"|'[^']*')(?=\s|$)/,'$1PATTERN')))return 'rootSearch';
   // Ordinary literal search patterns are data, not commands. Keep expansions
   // and compound commands visible to the checks below.
   if(/^(?:rg|grep|git[ \t]+grep)[ \t]/.test(raw)&&!/[\r\n;&|`<>$()]|--pre\b/.test(raw))return;

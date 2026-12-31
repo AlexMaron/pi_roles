@@ -18,7 +18,7 @@ const extensions = path.join(cwd, ".pi", "extensions");
 fs.mkdirSync(extensions, { recursive: true });
 fs.copyFileSync(new URL("../extensions/roles.ts", import.meta.url), path.join(extensions, "roles.ts"));
 fs.mkdirSync(path.join(cwd, ".pi", "lib"));
-for (const name of ["roles-work.ts", "roles-profiles.ts", "roles-shell.ts", "roles-process.ts", "model-activity.ts","roles-stage.ts","goal-process.ts", "roles-live.ts"]) {
+for (const name of ["roles-monitor.ts", "roles-brief.ts", "roles-work.ts", "roles-profiles.ts", "roles-shell.ts", "roles-worktree.ts", "roles-process.ts", "model-activity.ts","roles-stage.ts","goal-process.ts", "roles-live.ts"]) {
   fs.copyFileSync(new URL("../lib/" + name, import.meta.url), path.join(cwd, ".pi", "lib", name));
 }
 fs.writeFileSync(path.join(extensions, "fixture.ts"), `
@@ -35,7 +35,8 @@ export default function (pi) {
         timestamp: Date.now(), stopReason: "pending", usage: { input: 0, output: 0, cacheRead: 0,
           cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
       const latest = context.messages.findLast(m => m.role === "user");
-      const text = JSON.stringify(latest?.content).includes("Завершение Developer") ? "fixture saw completion" : "fixture ordinary turn";
+      const prompt=JSON.stringify(context.messages);
+      const text = prompt.includes('Пользователь явно выполнил /plan resume') && prompt.includes('git status: рабочая копия чистая') ? 'fixture saw resume '+prompt.match(/HEAD, время коммита\\) ([a-f0-9]+)/)?.[1] : JSON.stringify(latest?.content).includes("Завершение Developer") ? "fixture saw completion" : "fixture ordinary turn";
       stream.push({ type: "start", partial: msg });
       setTimeout(() => {
         msg.content.push({ type: "text", text });
@@ -253,6 +254,28 @@ try {
   assert(!events.some(e=>receipt(e,peer.id)));
   peer.exit();await delivered(peer,/две независимые части.*keepWorking:true/,pairFrom);
   foreignPeer.exit();
+  const stalled=splitJob('stalled'),stallFrom=events.length;
+  fs.writeFileSync(path.join(root,stalled.id,'tool-stall.json'),JSON.stringify({jobId:stalled.id,first:1,last:8}));
+  const stall=e=>e.type==='message_end'&&e.message?.customType==='goal-guard-roles.auto-compact.stall';
+  const warning=await waitFor(stall,stallFrom);
+  assert.equal(warning.message.details.passive,true);assert.equal(warning.message.details.jobId,stalled.id);
+  await sleep(1400);assert(!events.slice(stallFrom).some(e=>e.type==='agent_start'||receipt(e,stalled.id)));
+  assert.equal(events.filter(stall).length,1);
+  fs.writeFileSync(path.join(root,stalled.id,'tool-quiet.json'),'{}');
+  const quiet=await waitFor(e=>stall(e)&&e.message.details.quiet,stallFrom);
+  assert.match(quiet.message.content,/5 минут/);assert(quiet.message.details.passive);
+  await sleep(1300);assert.equal(events.filter(stall).length,2);
+  assert(!events.slice(stallFrom).some(e=>e.type==='agent_start'||receipt(e,stalled.id)));
+  fs.writeFileSync(path.join(root,stalled.id,'tool-quiet.json'),JSON.stringify({tool:'bash',at:Date.now()-301000}));
+  const alarm=await waitFor(e=>stall(e)&&e.message.details.prolonged,stallFrom);
+  assert.equal(alarm.message.details.workId,stalled.id);assert(alarm.message.details.interim);assert.match(alarm.message.content,/без обновлений/);
+  assert(events.slice(stallFrom).some(e=>e.type==='agent_start'));assert(!events.some(e=>receipt(e,stalled.id)));
+  await sleep(1500);assert.equal(events.filter(stall).length,3);
+  stalled.exit();await delivered(stalled,/done/,stallFrom);
+  const testLoop=splitJob('pytest-cycle'),testFrom=events.length;
+  fs.writeFileSync(path.join(root,testLoop.id,'post-compact-stop.json'),JSON.stringify({kind:'tests',passed:117,repeats:6,seconds:123,errors:0}));
+  testLoop.exit();await delivered(testLoop,/Автоостановка после успешных повторов.*\n[\s\S]*6 раз по 117 passed/,testFrom);
+  assert(events.find(e=>receipt(e,testLoop.id)).message.details.loopStopped);
   const fromCompact=events.length,live=compactFixture();
   const alert=await waitFor(interim,fromCompact);
   assert.equal(alert.message.details.interim,true);assert.equal(alert.message.details.jobId,live.id);
@@ -302,6 +325,16 @@ try {
   assert.equal(snapshot().recovery.items[0].phase,'sent');
   assert(!events.slice(joined).some(e=>e.type==='agent_start'));
   console.log('Plan + Roles: restored wait without model; reload during legacy job → passive durable receipt.');
+  const repo=path.join(cwd,'project');fs.mkdirSync(repo);
+  const git=(...args)=>{const r=spawnSync('git',['-C',repo,...args],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout.trim();};
+  git('init','-q');git('-c','user.name=test','-c','user.email=test@localhost','commit','--allow-empty','-qm','checkpoint');
+  fs.writeFileSync(path.join(cwd,'.pi','roles-worktree.json'),JSON.stringify({repo:'project'}));
+  const explicit=events.length;await rpc('prompt',{message:'/plan resume'});
+  const expected='fixture saw resume '+git('rev-parse','HEAD');
+  await waitFor(e=>e.type==='message_end'&&e.message?.content?.[0]?.text===expected,explicit);
+  await waitFor(e=>e.type==='agent_settled',explicit);await rpc('prompt',{message:'/plan stop'});
+  assert.equal(snapshot().recovery.items[0].phase,'review');assert.equal(snapshot().paused,true);
+  console.log('Plan + Roles: explicit resume and actual repository HEAD reached the offline executor.');
   }
   assert.deepEqual(noticesOnDisk(parent).sort(), ids.sort());
   for (const id of ids) assert.equal(events.filter(e => receipt(e, id)).length, 1);

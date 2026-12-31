@@ -11,6 +11,7 @@ src=/path/to/pi_roles
 for f in .pi/extensions/roles.ts .pi/lib/goal-process.ts .pi/lib/roles-process.ts \
          .pi/lib/roles-live.ts .pi/lib/model-activity.ts .pi/lib/roles-profiles.ts \
          .pi/lib/roles-shell.ts .pi/lib/roles-stage.ts .pi/lib/roles-work.ts \
+         .pi/lib/roles-brief.ts .pi/lib/roles-monitor.ts .pi/lib/roles-worktree.ts \
          .pi/agents/developer.md .pi/bin/roles-pty/Program.cs \
          .pi/bin/roles-pty/RolesPty.csproj .pi/bin/roles-pty/linux.py; do
   mkdir -p "$(dirname "$f")"
@@ -29,8 +30,18 @@ Use `/roles settings` to edit LOW, MIDDLE and HIGH independently. Select availab
 Profiled workers check the project's local `.pi/project-safety.json`. For a new project with only root stop markers the schema is `{"stopDirectories":["."],"readOnlySessions":[]}`. Configure all actual stop directories and read-only sessions. Missing or invalid policy blocks profiled dispatch. Special device routes require separate project-specific grants and runner files; none are supplied or required for coding.
 
 - **Fresh** starts each assignment in a new session. **Shared task** retains context for sequential steps of one compatible topic after the previous receipt. The implicit default is Shared task for Sol 6.2 and Fresh otherwise. Use `isolated` for independent reviews.
-- Supply `files` including tests, `criteria` and `testCommand`. Parallel assignments require different topics and disjoint file lists. The registry checks reservations under lock; native `edit` and `write` enforce the declared paths. Workers share the checkout. Shell preflight is not a sandbox.
+- Supply `files` including tests, `criteria` and `testCommand`. Parallel assignments require different topics and disjoint file lists. The registry checks reservations under lock; native `edit` and `write` enforce the declared paths. Workers share the checkout unless `.pi/roles-worktree.json` selects a Git subdirectory (e.g. `{"repo":"project"}`). In this mode, inspect the reported files with `roles_worktree review` and accept only the reviewed tree hash. Shell preflight is not a sandbox.
 - `keepWorking:true` lets the orchestrator dispatch another independent assignment. With spare capacity, `soloReason` can explain why no other branch is ready. A report is not acceptance.
+
+### Structured dispatch
+
+Use a JSON object for `brief`, not a string, on ordinary dispatch, corrections and queue preparation. Example tool arguments:
+
+```json
+{"topic":"clamp","profile":"project-author","workKind":"primary","level":"junior","brief":{"objective":"Clamp negative sizes to zero","constraints":["Preserve positive sizes"]},"files":["size.py","test_size.py"],"criteria":[{"input":"size=-1","expected":"0"}],"testCommand":"python -m pytest test_size.py"}
+```
+
+Optional brief fields: `interface` (function, inputs, output), `dataFlow` (ordered call and/or condition with result), `reuse`, `testFixtures` (file and symbols), `constraints`, `testGuidance`. Criteria can include `precondition`. Roles validates and renders the document for the worker. Use `/roles queue` to inspect prepared work; launch/drop without resending the document. `/roles off` affects only this saved session. The worker monitor reports repeated calls or prolonged tool silence and preserves partial work on a detected loop.
 
 ## Native terminals
 

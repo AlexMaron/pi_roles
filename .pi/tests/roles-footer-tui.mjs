@@ -18,7 +18,7 @@ const launcherSetup = path.join(tmp, 'terminal.cjs');
 const pi = path.join(cwd, '.pi');
 fs.mkdirSync(path.join(pi, 'extensions'), { recursive: true });
 fs.mkdirSync(path.join(pi, 'lib'));
-for (const file of ['extensions/roles.ts','lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts','lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts','lib/roles-process.ts','lib/roles-live.ts']) {
+for (const file of ['extensions/roles.ts','lib/roles-monitor.ts','lib/roles-brief.ts','lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts','lib/roles-worktree.ts','lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts','lib/roles-process.ts','lib/roles-live.ts']) {
   fs.copyFileSync(new URL('../' + file, import.meta.url), path.join(pi, file));
 }
 fs.writeFileSync(launcherSetup, `

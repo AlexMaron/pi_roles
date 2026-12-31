@@ -20,7 +20,7 @@ type Running={level?:Class;stage?:unknown;split?:boolean;extension?:string;mode?
 export const defaults=(mode:Mode):Team=>({
   senior:{enabled:mode==='high',model:'openai-codex/gpt-6.3-astra',reasoning:'medium',parallel:1},
   middle:{enabled:true,model:'openai-codex/gpt-6.2-sol',reasoning:mode==='low'?'low':'medium',parallel:mode==='high'?2:1},
-  junior:{enabled:true,model:'free-claude-code/llamacpp/qwen4-35b-a3b',reasoning:'low',parallel:2},
+  junior:{enabled:true,model:'free-claude-code/llamacpp/qwen4-35b-a3b',reasoning:'off',parallel:2},
 });
 export function initialProfiles():Profiles{return {active:'low',profiles:{low:defaults('low'),middle:defaults('middle'),high:defaults('high')}};}
 export function validate(p:Profiles){
@@ -69,8 +69,12 @@ export function choose(p:Profiles,level:Class|undefined){
 }
 export function teamHint(p:Profiles,active:Running[]){
   const {rows,free}=capacity(p,active);
-  return `Roles ${p.active.toUpperCase()}: свободно всего ${free}. `+rows.map(r=>`${r.level}: ${r.limit?`${r.free}/${r.limit} свободно, ${p.profiles[p.active][r.level].model}, ${p.profiles[p.active][r.level].reasoning}, ${contextLabel(p.profiles[p.active][r.level])}`:'выключен'}`).join('; ')+'. Выбирай только level, модель и reasoning назначает Roles. Junior — локальные определённые контракты; Middle — сложная логика и интеграция; Senior — наиболее сложная инженерия, не пересмотр плана. При отключении класса распредели по доступным.'+
-    (p.active==='low'&&p.profiles.low.junior.enabled?' LOW: обычные небольшие контракты — Junior. Крупную самостоятельную задачу со сложной логикой или интеграцией поручай Middle, даже если её можно разбить. Не занимай Middle мелочами ради загрузки. Неделимость не требуется.':'')+
+  return `Roles ${p.active.toUpperCase()}: свободно всего ${free}. `+rows.map(r=>`${r.level}: ${r.limit?`${r.free}/${r.limit} свободно, ${p.profiles[p.active][r.level].model}, ${p.profiles[p.active][r.level].reasoning}, ${contextLabel(p.profiles[p.active][r.level])}`:'выключен'}`).join('; ')+'. Выбирай только level, модель и reasoning назначает Roles. Назначай только включённые классы.'+
+    (p.profiles[p.active].junior.enabled?' Junior — локальные определённые контракты.':'')+
+    (p.profiles[p.active].middle.enabled?' Middle — сложная логика и интеграция.':'')+
+    (p.profiles[p.active].senior.enabled?' Senior — наиболее сложная инженерия, не пересмотр плана.':'')+
+    (rows.filter(r=>r.limit).every(r=>r.level==='junior')?' Интеграцию раздели на посильные Junior проверяемые шаги, не меняя цель.':'')+
+    (p.active==='low'&&p.profiles.low.junior.enabled&&p.profiles.low.middle.enabled?' LOW: обычные небольшие контракты — Junior. Крупную самостоятельную задачу со сложной логикой или интеграцией поручай Middle, даже если её можно разбить. Не занимай Middle мелочами ради загрузки. Неделимость не требуется.':'')+
     ' Shared task: разбей большую задачу на проверяемые этапы с тестами; после проверки отчёта выдавай следующий этап или исправление с тем же topic и классом. Новая задача — новый topic. Fresh: каждый этап в чистой сессии. Ищи независимые части всех явно готовых задач; учитывай зависимости и общие ресурсы. Для каждой выдачи кроме последней keepWorking:true. Если остаются свободные места, укажи soloReason в последней выдаче. Не создавай работу ради загрузки. Не жди соседей при наличии совместимой работы.';
 }
 

@@ -28,7 +28,7 @@ for (const dir of ['extensions', 'lib', 'agents']) fs.mkdirSync(path.join(pi, di
 fs.mkdirSync(outer); fs.mkdirSync(agent);
 const missing = discoverLiveBackend(cwd);
 assert(!missing.backend && missing.unavailable, 'no false PTY availability without a local helper');
-for (const name of ['extensions/roles.ts', 'lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts', 'lib/roles-process.ts', 'lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts', 'lib/roles-live.ts', ...backendFiles]) {
+for (const name of ['extensions/roles.ts', 'lib/roles-monitor.ts','lib/roles-brief.ts','lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts','lib/roles-worktree.ts', 'lib/roles-process.ts', 'lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts', 'lib/roles-live.ts', ...backendFiles]) {
   fs.mkdirSync(path.dirname(path.join(pi, name)), { recursive: true });
   fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(pi, name));
 }
@@ -124,7 +124,7 @@ let raw = '', stderr = '', socket;
 main.stderr.setEncoding('utf8').on('data', s=>stderr+=s);
 const rows = file=>fs.existsSync(file)?fs.readFileSync(file,'utf8').split('\n').filter(Boolean).map(JSON.parse):[];
 const call = (tool,args)=>send('CALL '+JSON.stringify([tool,args])+'\r');
-const assignment = brief=>({topic:'live-fixture',profile:'project-author',workKind:'primary',keepWorking:true,brief});
+const assignment = brief=>({topic:'live-fixture',profile:'project-author',workKind:'primary',keepWorking:true,brief:{objective:brief},criteria:[{input:'fixture',expected:'report'}]});
 const folder = id=>path.join(jobs,id);
 const job = id=>JSON.parse(fs.readFileSync(path.join(folder(id),'job.json'),'utf8'));
 const steerResult = message => {
@@ -171,9 +171,10 @@ try {
   await screen('Fixture orchestrator');
   await screen('Parent seed');
   let parentMark=raw.length;
-  call('roles_dispatch',{...assignment('First fixture'),testCommand:'echo 1 passed',files:['proof.txt']});
+  call('roles_dispatch',{...assignment('First fixture'),brief:{objective:'First fixture',dataFlow:[{call:'read(proof)',result:'content'},{condition:'missing',result:'report'}]},testCommand:'echo 1 passed',files:['proof.txt']});
   const first=await until(()=>rows(callsFile)[0],'worker started');
   assert(first.tty);assert(job(first.job).ptyToken);
+  assert.match(fs.readFileSync(path.join(folder(first.job),'brief.md'),'utf8'),/read\(proof\) → content\s+2\. Если missing → report/);
   assert.equal(first.model,'gpt-6.2-sol');assert.equal(first.reasoning,'low');
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder(first.job),'launch-check.json'),'utf8')).status,'confirmed');
   assert.equal(job(first.job).ptyBackend,backend.kind);

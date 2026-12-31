@@ -16,6 +16,9 @@
 !/.pi/lib/roles-shell.ts
 !/.pi/lib/roles-stage.ts
 !/.pi/lib/roles-work.ts
+!/.pi/lib/roles-worktree.ts
+!/.pi/lib/roles-monitor.ts
+!/.pi/lib/roles-brief.ts
 !/.pi/bin/
 /.pi/bin/*
 !/.pi/bin/roles-pty/
@@ -32,6 +35,7 @@
 !/.pi/tests/roles-process.test.mjs
 !/.pi/tests/roles-shell.test.mjs
 !/.pi/tests/roles-slices.test.mjs
+!/.pi/tests/roles-worktree.test.mjs
 !/.pi/tests/roles-steer.mjs
 !/.pi/tests/roles-warm.mjs
 !/.pi/agents/

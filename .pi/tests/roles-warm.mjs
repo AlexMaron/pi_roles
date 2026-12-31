@@ -20,7 +20,7 @@ fs.mkdirSync(agents, { recursive: true });
 fs.writeFileSync(path.join(agents, "developer.md"), "Fixture only.");
 fs.copyFileSync(new URL("../extensions/roles.ts", import.meta.url), path.join(extensions, "roles.ts"));
 fs.mkdirSync(path.join(cwd, ".pi", "lib"));
-for (const name of ["roles-work.ts", "roles-profiles.ts", "roles-shell.ts", "roles-process.ts", "model-activity.ts","roles-stage.ts","goal-process.ts", "roles-live.ts"]) {
+for (const name of ["roles-monitor.ts", "roles-brief.ts", "roles-work.ts", "roles-profiles.ts", "roles-shell.ts", "roles-worktree.ts", "roles-process.ts", "model-activity.ts","roles-stage.ts","goal-process.ts", "roles-live.ts"]) {
   fs.copyFileSync(new URL("../lib/" + name, import.meta.url), path.join(cwd, ".pi", "lib", name));
 }
 const gate = path.join(tmp, "release");
@@ -132,7 +132,7 @@ function openHost(file, agentDir = profile) {
     return response.data;
   }
   async function dispatch(brief, { topic = "roles-test", profile: contextProfile = "project-author", error, double = false, ...options } = {}) {
-    const from = events.length, args = { brief, topic, profile: contextProfile, ...options };
+    const from = events.length, args = { brief:{objective:brief}, criteria:[{input:'fixture',expected:'report'}], topic, profile: contextProfile, ...options };
     await rpc("prompt", { message: `dispatch:${JSON.stringify(double ? [args, args] : args)}` });
     await waitFor(e => e.type === "agent_settled", from);
     const results = events.slice(from).filter(e => e.type === "tool_execution_end" && e.toolName === "roles_dispatch");
@@ -305,7 +305,7 @@ try {
   fs.writeFileSync(path.join(cwd,'.pi','project-safety.json'),JSON.stringify({stopDirectories:['.'],readOnlySessions:[]}));
   saveTeam();
   const phase=async(brief,extra={},owner)=>{
-    const job=await differentProfile.dispatch(brief,{topic:'large-feature',level:'middle',taskId:'B',files:['engine.py'],...extra});
+    const job=await differentProfile.dispatch(brief,{topic:'large-feature',level:'middle',taskId:'B',testCommand:'echo verified',files:['engine.py'],...extra});
     assert.equal(job.sessionOwner,owner??job.jobId);assert.equal(job.reused,!!owner);
     await differentProfile.delivered(job,owner?/saw prior context/:/fresh context/);return job.jobId;
   };

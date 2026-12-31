@@ -5,6 +5,45 @@ import path from 'node:path';
 import os from 'node:os';
 import {developerShellIssue as issue,tempEnv} from '../lib/roles-shell.ts';
 
+import {quietTools,QUIET_FILE,quietAlert,loopMonitor,stopSummary} from '../lib/roles-monitor.ts';
+
+test('Developer: block filesystem searches, not project paths or search patterns',()=>{
+  for(const cmd of ['find . -name x; ls tmp; find / -name "aster_run_control*" -path "*cache*" 2>/dev/null | head -3',
+    'find -L "D:/" -name test','/usr/bin/find /d/ -name x','rg --files /','rg -n foo /mnt/c','grep -rn needle /',
+    'Get-ChildItem -Path C:\\ -Recurse','find project / -name input'])assert.equal(issue(cmd,'unused'),'rootSearch',cmd);
+  for(const cmd of ['find . -name x','find project -path /','find /d/project -type f','rg "find /" project','grep / project/file','rg -n foo project','rg --files "D:/project"'])assert.equal(issue(cmd,'unused'),undefined,cmd);
+});
+test('unfinished tool silence: reset on progress, end and shutdown; concurrent calls independent',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'roles-quiet-')),file=path.join(dir,QUIET_FILE);
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const q=quietTools(()=>dir);q.start('a');q.start('b');t.mock.timers.tick(200000);q.update('a');q.end('b');t.mock.timers.tick(120000);assert(!fs.existsSync(file));
+  q.clear();t.mock.timers.tick(300000);assert(!fs.existsSync(file));
+  q.start('a');q.start('b','bash');q.end('a');t.mock.timers.tick(300000);assert.equal(JSON.parse(fs.readFileSync(file)).ms,300000);
+  assert(!quietAlert(file));q.update('b','bash');assert(!fs.existsSync(file));t.mock.timers.tick(300000);
+  fs.writeFileSync(file,JSON.stringify({at:Date.now()-301000,tool:'bash'}));assert.match(quietAlert(file),/bash: 10 мин/);
+  q.end('b');assert(!quietAlert(file));assert(!fs.existsSync(file));
+});
+
+test('pytest loops survive different diagnostic output and durations, not edits or changed outcomes',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'roles-passes-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const monitor=loopMonitor();let i=0;
+  const call=(command,text,fail=false)=>{
+    const id=String(++i);return monitor({turnIndex:i,message:{role:'assistant',content:[{type:'toolCall',name:'bash',id,arguments:{command}}]},toolResults:[{toolCallId:id,toolName:'bash',isError:fail,content:[{type:'text',text}]}]},dir,['sample.py'],i>7);
+  };
+  const run=(n=117)=>call(`python -m pytest suite${n} | tail -3`,`${n} passed in 17.${i}s`);
+  assert(!run());assert(!run());fs.writeFileSync(path.join(dir,'sample.py'),'change');assert(!run());assert(!run());
+  assert(!call('pytest suite117','1 failed',true));
+  for(let j=1;j<=6;j++){
+    assert(!call('python diagnose.py',`label ${j}`));const result=run();
+    if(j===3)assert.match(result.warning,/Три/);else if(j===5)assert.match(result.warning,/отчёт сейчас/);
+    else if(j===6){assert.equal(result.stop.repeats,6);const file=path.join(dir,'stop.json');fs.writeFileSync(file,JSON.stringify(result.stop));assert.match(stopSummary(file),/6 раз по 117 passed/);}
+    else assert(!result);
+    if(j<6)assert(!run(15));
+  }
+  for(let j=0;j<10;j++)assert(!call('pytest suite117',`${j+1} passed in 1s`));
+});
+
 // Dangerous strings are inputs to the preflight, never evaluated.
 test('Developer: reject destructive shell operations in compounds and inline interpreters',()=>{
   for(const cmd of [
@@ -39,7 +78,7 @@ test('Developer: working sources cannot be substituted by common shell writes',(
 test('Developer: tests, reads, stderr merging and native temporary fixtures remain usable',()=>{
   for(const cmd of [
     'project/.venv/Scripts/python.exe -B -m pytest -q project/scripts/afk/test_stage.py',
-    'cd D:/AdbAutoPlayer-data && project/.venv/Scripts/python.exe -m pytest 2>&1 | tail -8',
+    'cd D:/fixture && project/.venv/Scripts/python.exe -m pytest 2>&1 | tail -8',
     'node --test tests/*.mjs','git diff -- src/code.py','rg -n "rm -rf" src/code.py',
     'test -f src/code.py && grep needle src/code.py >/dev/null',
     `python -c "import copy; print(copy.deepcopy({}))"`,

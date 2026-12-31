@@ -15,7 +15,7 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'roles-steer-'
 const cwd = path.join(tmp, 'work'), profile = path.join(tmp, 'profile'), pi = path.join(cwd, '.pi');
 const registry = path.join(profile, 'goal-guard-roles', createHash('sha256').update(process.platform === 'win32' ? cwd.toLowerCase() : cwd).digest('hex'));
 for (const dir of ['extensions', 'lib', 'agents']) fs.mkdirSync(path.join(pi, dir), { recursive: true });
-for (const file of ['extensions/roles.ts', 'lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts', 'lib/roles-process.ts', 'lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts', 'lib/roles-live.ts']) {
+for (const file of ['extensions/roles.ts', 'lib/roles-monitor.ts','lib/roles-brief.ts','lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts','lib/roles-worktree.ts', 'lib/roles-process.ts', 'lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts', 'lib/roles-live.ts']) {
   fs.copyFileSync(new URL('../' + file, import.meta.url), path.join(pi, file));
 }
 fs.writeFileSync(path.join(pi, 'agents', 'developer.md'), 'Offline fixture.');
@@ -54,7 +54,9 @@ export default function(pi) {
         if(process.env.PI_ROLES_STEER_JOB){
           fs.appendFileSync(${JSON.stringify(providerCalls)}, JSON.stringify({jobId:job, seen, model:model.id, reasoning:options.reasoning})+'\\n');
           for(let i=0;i<600 && !seen && !fs.existsSync(${JSON.stringify(release)}+'-'+job);i++)await sleep(25);
-          message.content=[{type:'text',text:seen?'done\\nreceived clarification exactly '+seen:'initial worker boundary'}];
+          if(brief.includes('TREE FIXTURE')&&last.role==='user'){
+            message.content=[{type:'toolCall',id:'workspaceWrite',name:'write',arguments:{path:'project/value.txt',content:'worker-only'}}];message.stopReason='toolUse';
+          }else message.content=[{type:'text',text:seen?'done\\nreceived clarification exactly '+seen:'initial worker boundary'}];
         } else if(latest.startsWith('CALL ')&&last.role==='user') {
           const [name,args]=JSON.parse(latest.slice(5));
           message.content=[{type:'toolCall', id:'fixture_'+Date.now(), name, arguments:args}];
@@ -113,7 +115,8 @@ try {
   fs.writeFileSync(path.join(old,'job.json'), JSON.stringify({id:legacy,parent:home.file,pid:process.pid,created:Date.now(),brief:'Legacy fixture'}));
   const unsupported = await tool('roles_steer',{jobId:legacy,message:'Unsupported'});
   assert(unsupported?.isError && /без обработчика/.test(JSON.stringify(unsupported)));
-  const launched=await tool('roles_dispatch',{topic:'steer-test',profile:'project-author',brief:'Fixture first instruction'});
+  const spec=objective=>({brief:{objective},criteria:[{input:'fixture',expected:'report'}]});
+  const launched=await tool('roles_dispatch',{topic:'steer-test',profile:'project-author',...spec('Fixture first instruction')});
   assert(!launched?.isError, JSON.stringify(launched));
   const jobId=launched.result.details.jobId;
   workers.push(jobId);
@@ -141,7 +144,7 @@ try {
   assert.deepEqual(readRows(providerCalls),[middle(jobId,0),middle(jobId,1)]);
   assert.equal(readRows(path.join(worker,'session.jsonl')).filter(e=>e.customType==='goal-guard-roles.steer.v1').length,1);
   assert(!fs.existsSync(path.join(worker,'steer','ready.json')));
-  const reused = await tool('roles_dispatch', {topic:'steer-test',profile:'project-author',brief:'Fixture next assignment',level:'junior',reasoning:'medium'});
+  const reused = await tool('roles_dispatch', {topic:'steer-test',profile:'project-author',...spec('Fixture next assignment'),level:'junior',reasoning:'medium'});
   assert(!reused?.isError && reused.result.details.sessionOwner===jobId, JSON.stringify(reused));
   const next = reused.result.details.jobId;
   workers.push(next);
@@ -156,7 +159,7 @@ try {
   assert.equal(readRows(path.join(worker,'session.jsonl')).filter(e=>e.type==='message' && e.message.role==='user').length,2);
   assert.equal(readRows(path.join(worker,'session.jsonl')).filter(e=>e.customType==='goal-guard-roles.steer.v1').length,1);
   for (const brief of ['FORCE CLAMP','FORCE MODEL']) {
-    const rejected=await tool('roles_dispatch',{topic:'startup-test',profile:'isolated',brief,level:'junior',reasoning:'medium'});
+    const rejected=await tool('roles_dispatch',{topic:'startup-test',profile:'isolated',...spec(brief),level:'junior',reasoning:'medium'});
     assert(!rejected?.isError, JSON.stringify(rejected));
     const mismatch=rejected.result.details.jobId, mismatchFolder=path.join(registry,mismatch);
     workers.push(mismatch);
@@ -168,6 +171,18 @@ try {
     assert(!readRows(path.join(mismatchFolder,'events.jsonl')).some(row=>row.type==='agent_start'));
   }
   assert.equal(fs.readFileSync(path.join(tmp,'mock-substitute'),'utf8'),'gpt-6.2-sol');
+  const {execFileSync}=await import('node:child_process');
+  const repo=path.join(cwd,'project');fs.mkdirSync(repo);
+  const git=(...a)=>execFileSync('git',['-C',repo,...a]);
+  git('init','-q');fs.writeFileSync(path.join(repo,'value.txt'),'owner');git('add','.');git('-c','user.name=test','-c','user.email=test@localhost','commit','-qm','initial');
+  fs.writeFileSync(path.join(pi,'project-safety.json'),JSON.stringify({stopDirectories:['.'],readOnlySessions:[]}));
+  fs.writeFileSync(path.join(pi,'roles-worktree.json'),JSON.stringify({repo:'project'}));
+  const result=await tool('roles_dispatch',{topic:'worktree',profile:'project-author',...spec('TREE FIXTURE'),testCommand:'echo verified',files:['project/value.txt']});
+  assert(!result.isError,JSON.stringify(result));const d=result.result.details;workers.push(d.jobId);ungate(d.jobId);
+  const output=await notice(d.jobId);assert.match(output.content,/roles_worktree review/);assert.match(output.content,/initial worker boundary/);
+  assert.equal(fs.readFileSync(path.join(d.worktree,'project','value.txt'),'utf8'),'worker-only');
+  assert.equal(fs.readFileSync(path.join(repo,'value.txt'),'utf8'),'owner');assert.equal(git('status','--porcelain').length,0);
+  console.log('Native worker write in worktree, separate parent checkout and delivered receipt verified.');
   console.log('roles_steer: offline JSON workers, committed clarification, owner reuse and actual Sol low → Luna medium; clamped reasoning and wrong model rejected before any provider call');
 } finally {
   for (const id of workers) ungate(id);
