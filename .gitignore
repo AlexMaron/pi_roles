@@ -1,11 +1,13 @@
 /*
 !/.gitignore
 !/README.md
+!/index.ts
 !/.pi/
 /.pi/*
 !/.pi/extensions/
 /.pi/extensions/*
 !/.pi/extensions/roles.ts
+!/.pi/extensions/fcc.ts
 !/.pi/lib/
 /.pi/lib/*
 !/.pi/lib/goal-process.ts

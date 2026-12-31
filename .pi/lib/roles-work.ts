@@ -212,8 +212,8 @@ export function reportedObstacle(report:string){
   const action=get('Делал'),observed=get('Наблюдал'),missing=get('Не получен');
   if([action,observed,missing].every(x=>x.length>0&&x.length<=400))return {action,observed,missing};
 }
-export function requireDiagnostic(ref:unknown,branch:readonly any[],since:number){
-  const row=branch.find(e=>e.id===ref && e.type==='custom_message' && e.customType==='goal-guard-roles.completion');
+export function requireDiagnostic(ref:unknown,branch:readonly any[],since:number,completion='goal-guard-roles.completion'){
+  const row=branch.find(e=>e.id===ref && e.type==='custom_message' && e.customType===completion);
   const d=row?.details;
   if(typeof ref==='string' && ref && d?.jobIds?.length===1 && Number.isFinite(d.jobCreatedAt) && d.jobCreatedAt>=since){
     const parts=String(row.content??'').split('\nотчёт (статус не указан)\n');

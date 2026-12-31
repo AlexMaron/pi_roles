@@ -35,7 +35,12 @@ export function validate(p:Profiles){
   }
   return p;
 }
-const file=(cwd:string)=>join(cwd,'.pi','roles-profiles.json');
+import {getAgentDir} from '@earendil-works/pi-coding-agent';
+const installed=fs.existsSync(new URL('../../index.ts',import.meta.url));
+const file=(cwd:string)=>{
+  const local=join(cwd,'.pi','roles-profiles.json');
+  return !installed||fs.lstatSync(local,{throwIfNoEntry:false})?local:join(getAgentDir(),'roles-profiles.json');
+};
 export function readProfiles(cwd:string):Profiles|undefined{
   const f=file(cwd),st=fs.lstatSync(f,{throwIfNoEntry:false});
   if(!st||fs.existsSync(join(cwd,'.pi','developer-sol-only')))return;

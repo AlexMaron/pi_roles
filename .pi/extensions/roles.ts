@@ -17,18 +17,33 @@ import { probeProcesses, validIdentity } from "../lib/goal-process.ts";
 import { processStartedMs, RoleProcesses } from "../lib/roles-process.ts";
 import { attachTerminal, discoverLiveBackend, linuxProcessIdentity, type LiveBackend } from "../lib/roles-live.ts";
 
-const developerPrompt = (cwd: string) => path.join(cwd, ".pi", "agents", "developer.md");
+// Workers load this same entry explicitly, even inside a separate Git worktree.
+const runtime=fs.realpathSync(new URL('../../',import.meta.url));
+const installed=fs.existsSync(path.join(runtime,'index.ts'));
+const projectRoot=installed?fs.realpathSync(process.cwd()):runtime;
+const projectSettings=path.join(process.env.PI_ROLES_WORKTREE_PARENT||projectRoot,'.pi');
+const orchestratorOnly=fs.existsSync(path.join(projectSettings,'orchestrator-only'));
+const stageProject=fs.existsSync(path.join(projectSettings,'roles-stage-policy.json'));
+const namespace=stageProject?'adb-roles':'goal-guard-roles';
+const developerPrompt=(cwd:string)=>{
+  const local=path.join(cwd,'.pi','agents','developer.md');
+  return fs.existsSync(local)?local:path.join(runtime,'.pi','agents','developer.md');
+};
+function workerExtension(cwd:string,file:string){
+  const local=path.join(cwd,'.pi','extensions',file);
+  return installed&&file==='fcc.ts'&&!fs.lstatSync(local,{throwIfNoEntry:false})?path.join(runtime,'.pi','extensions',file):local;
+}
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const TOPIC = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const PROFILES = ["project-author", "scoped-author", "train-author", "isolated"] as const;
 const LEVELS = classes;
 const REASONING = efforts;
-const legacyModel=process.env.PI_ROLES_MODEL??process.env.GG_ROLES_MODEL??'';
-const DEVELOPER_MODELS = { junior:process.env.PI_ROLES_JUNIOR_MODEL??legacyModel, middle:legacyModel } as const;
+const legacyModel=process.env.PI_ROLES_MODEL??process.env.GG_ROLES_MODEL;
+const DEVELOPER_MODELS = { junior:process.env.PI_ROLES_JUNIOR_MODEL??legacyModel??(installed?'openai-codex/gpt-6-luna':''), middle:legacyModel??(installed?'openai-codex/gpt-6.2-sol':'') } as const;
 const LEVEL_LABEL = { junior: "Junior", middle: "Middle", senior:'Senior' } as const;
 const TAIL = 128 * 1024;
-const COMPLETION = "goal-guard-roles.completion";
-const COMPACT = 'goal-guard-roles.auto-compact';
+const COMPLETION = `${namespace}.completion`;
+const COMPACT = `${namespace}.auto-compact`;
 const COMPACT_LOG = 'auto-compact.jsonl';
 const LOOP_STOP='post-compact-stop.json';
 import {loopMonitor,quietTools,QUIET_FILE,quietAlert,stopSummary} from '../lib/roles-monitor.ts';
@@ -54,7 +69,7 @@ function compactAdvice(job:Job,notes:CompactNote[],active:boolean){
     (job.mode?'Сверь уже сделанное. Сузь оставшуюся работу и выбери доступный класс текущего профиля. Сжатие не доказывает неделимость. Не повторяй отменённое и соблюдай STOP/HOLD.':
     'Сверь уже сделанное. После освобождения исполнителя декомпозируй оставшуюся работу ещё мельче и выдавай Qwen в чистых сессиях. Только если дальнейшее деление невозможно, обоснуй неделимый инвариант в indivisible и передай остаток Junior/Middle на Sol 6.2. Само сжатие не доказывает неделимость. Не повторяй отменённое и соблюдай STOP/HOLD.');
 }
-const STEER = "goal-guard-roles.steer.v1";
+const STEER = `${namespace}.steer.v1`;
 const STEER_ENV = "PI_ROLES_STEER_JOB";
 const PTY_ENV = "PI_ROLES_PTY_JOB";
 const STEER_LIMIT = 2000;
@@ -70,7 +85,7 @@ const pidChecks = new RoleProcesses();
 type Profile = typeof PROFILES[number];
 type Level = typeof LEVELS[number];
 type Reasoning = typeof REASONING[number];
-import {describeModels,modelObservation,modelStats,responseLabel,modelActivity,orchestratorOnly,quotaObserver} from '../lib/model-activity.ts';
+import {describeModels,modelObservation,modelStats,responseLabel,modelActivity,quotaObserver} from '../lib/model-activity.ts';
 import {STAGE_TOOL, STAGE_TOPIC, stageRequest, currentStage, commandStage, sha, type StageRequest, type StageReceipt} from '../lib/roles-stage.ts';
 const STAGE_APPROVAL=Symbol('local parent Stage dispatch');
 const MODEL_META='model-meta.json';
@@ -83,7 +98,7 @@ function modelPlugin(cwd:string){
   const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
   if(cfg?.enabled===false)return;
   if(typeof cfg?.model!=='string'||!modelId.test(cfg.model)||typeof cfg.extension!=='string'||!/^\w[\w.-]*\.(?:ts|[cm]?js)$/.test(cfg.extension)||cfg.extension==='roles.ts')throw Error('Некорректная модель или расширение .pi/roles-model.json');
-  const extension=path.join(dir,'extensions',cfg.extension);
+  const extension=workerExtension(cwd,cfg.extension);
   if(!fs.lstatSync(extension,{throwIfNoEntry:false})?.isFile()||!same(fs.realpathSync(extension),extension))throw Error(`Не найдено локальное расширение Developer: ${cfg.extension}`);
   return {model:cfg.model as string,extension:cfg.extension as string,split:cfg.decompose===true};
 }
@@ -94,7 +109,10 @@ function routeExtension(cwd:string,model:string,plugin:ReturnType<typeof modelPl
     if(!fs.lstatSync(f,{throwIfNoEntry:false})?.isFile()||!same(fs.realpathSync(f),f))throw Error('Нет расширения free-first.ts.');
     return 'free-first.ts';
   }
-  if(model.startsWith('free-claude-code/'))throw Error('Для модели FCC не настроен маршрут Developer.');
+  if(model.startsWith('free-claude-code/')){
+    if(installed)return 'fcc.ts';
+    throw Error('Для модели FCC не настроен маршрут Developer.');
+  }
 }
 function checkDeveloperRoute(cwd:string,parentSessionId:string,selection:DeveloperSelection){
   const current=modelPlugin(cwd);
@@ -104,7 +122,8 @@ function checkDeveloperRoute(cwd:string,parentSessionId:string,selection:Develop
 function checkOperatorGate(cwd:string,parentSessionId:string){
   // Mirror the project's operator gate without loading another extension.
   let p:any;
-  try{p=JSON.parse(fs.readFileSync(path.join(cwd,'.pi','project-safety.json'),'utf8'));}catch{throw Error('Не подтверждена политика STOP/HOLD проекта.');}
+  const file=path.join(cwd,'.pi','project-safety.json');
+  try{p=installed&&!stageProject&&!orchestratorOnly&&!fs.lstatSync(file,{throwIfNoEntry:false})?{stopDirectories:['.'],readOnlySessions:[]}:JSON.parse(fs.readFileSync(file,'utf8'));}catch{throw Error('Не подтверждена политика STOP/HOLD проекта.');}
   if(!Array.isArray(p?.stopDirectories)||!p.stopDirectories.includes('.')||p.stopDirectories.some((d:unknown)=>typeof d!=='string'||!d)||!Array.isArray(p.readOnlySessions)||p.readOnlySessions.some((s:unknown)=>typeof s!=='string'))throw Error('Неполная политика STOP/HOLD проекта.');
   if(p.readOnlySessions.includes(parentSessionId))throw Error('Эта архивная сессия доступна только для чтения.');
   for(const dir of p.stopDirectories)for(const marker of ['STOP','HOLD','USER_HOLD']){
@@ -225,7 +244,7 @@ function plain(text: unknown, limit = 200) {
 }
 function root(cwd: string) {
   const real = fs.realpathSync(cwd);
-  return path.join(getAgentDir(), "goal-guard-roles", createHash("sha256").update(process.platform === "win32" ? real.toLowerCase() : real).digest("hex"));
+  return path.join(getAgentDir(), namespace, createHash("sha256").update(process.platform === "win32" ? real.toLowerCase() : real).digest("hex"));
 }
 function journal(dir: string, owner: string) { return path.join(dir, owner, "session.jsonl"); }
 function managedOwner(dir: string, file: string | undefined) {
@@ -1089,7 +1108,7 @@ function workControl(pi:ExtensionAPI,session:string,id?:string,taskId?:string,sc
   return answer;
 }
 // Queue state is local to the current branch, plan version and team.
-const draftEntry='goal-guard-roles.briefs.v1';
+const draftEntry=`${namespace}.briefs.v1`;
 type Backlog={key:string;tasks:string[];sent:string[];reviewing:boolean;canWait:boolean;focus?:string};
 type Prepared={taskId:string;assignment:Assignment & {topic:string}};
 function readBuffer(ctx:ExtensionContext,p:Profiles,plan:Pick<Backlog,'key'|'tasks'>){
@@ -1311,8 +1330,8 @@ function launch(dir: string, cwd: string, parent: string, parentSessionId: strin
   const ptyToken = backend ? randomUUID() : undefined;
   const args = [...script, ...(ptyToken ? ["--tui-mode", "fullscreen"] : ["--mode", "json", "-p"]), "--agent-dir", getAgentDir(),
     "--session", journal(dir, sessionOwner), "--model", selection.model, "--thinking", selection.reasoning,
-    "--no-approve", "--no-extensions", "-e", path.join(cwd, ".pi", "extensions", "roles.ts"),
-    ...(selection.extension?['-e',path.join(cwd,'.pi','extensions',selection.extension)]:[]), "--no-skills", "--no-prompt-templates",
+    "--no-approve", "--no-extensions", "-e", path.join(runtime, ".pi", "extensions", "roles.ts"),
+    ...(selection.extension?['-e',workerExtension(cwd,selection.extension)]:[]), "--no-skills", "--no-prompt-templates",
     ...(withMcp?['-e','builtin:mcp','-e',mcp]:['--no-mcp',...(withGraph?['-e',graph]:[])]),
     '--tools',stage?STAGE_TOOL:offlineReport?'read,ls':[...DEVELOPER_TOOLS,...(withMcp?['mcp__cgc__find_code','mcp__cgc__analyze_code_relationships']:withGraph?['code_graph']:[])].join(','),'--append-system-prompt',prompt, `@${path.join(folder, "brief.md")}`];
   fs.mkdirSync(folder);
@@ -1438,7 +1457,7 @@ export async function dispatchChecked(cwd: string, parent: string, parentSession
   const relatedJob = observed.find(related);
   if (relatedJob) try { viewer(dir, ownerOf(relatedJob)); } catch { /* Checked under lock below. */ }
   await pidChecks.ready();
-  const liveBackend=stage?{}:discoverLiveBackend(cwd);
+  const liveBackend=stage?{}:discoverLiveBackend(runtime);
   assertCurrent?.();
   return transaction(dir, () => {
     if (!fs.existsSync(parent)) throw new Error("Saved parent is no longer available");
@@ -1525,11 +1544,10 @@ export default function rolesExtension(pi: ExtensionAPI) {
   }
   // In the orchestrator process, never switch authority based on chat text, a judge
   // result, a session title or the selected model. A real Roles worker exits above.
-  const projectRoot = fs.realpathSync(new URL('../../', import.meta.url));
   let denied = false;
   // Session setting, not a team profile or a branch-specific queue. Forked
   // journals may contain a parent's entry; only this session's ID applies.
-  const modeEntry='goal-guard-roles.session-mode.v1';
+  const modeEntry=`${namespace}.session-mode.v1`;
   const roleTools=new Set(['roles_dispatch','roles_steer','roles_worktree']);
   const disabledNotice='Roles отключён в этой сессии. Включение: /roles on.';
   const explicitTools=()=>process.argv.slice(2).some(a=>/^(?:--(?:no-tools|no-builtin-tools|tools|exclude-tools)|-(?:nt|nbt|t|xt))(?:=|$)/.test(a));
@@ -1573,7 +1591,7 @@ export default function rolesExtension(pi: ExtensionAPI) {
         if(request.queue!=='launch'&&request.queue!=='drop'&&!request.selection&&request.workKind!=='diagnostic'){
           try{documentOf(request);}catch(e){return stop(String(e));}
         }
-        if(request.workKind==='diagnostic')try{requireDiagnostic(request.diagnosticRef,c.sessionManager.getBranch(),0);}catch{return stop('Нет отчёта Developer об этом препятствии.');}
+        if(request.workKind==='diagnostic')try{requireDiagnostic(request.diagnosticRef,c.sessionManager.getBranch(),0,COMPLETION);}catch{return stop('Нет отчёта Developer об этом препятствии.');}
       }
     }
   });
@@ -1708,8 +1726,8 @@ export default function rolesExtension(pi: ExtensionAPI) {
       "roles_dispatch не открывает окно подтверждения. Отсутствие окна не даёт разрешения: соблюдай допуск владельца и независимые проверки. При отказе сообщи конкретную причину; не повторяй выдачу в обход запрета и не используй resume как разрешение.",
       "Передай самостоятельный бриф с ID, задачей, методом, критерием и границами. Для основной работы workKind: primary. Обычный бриф не даёт прав на устройство. saved-record требует существующего файла и не даёт доступа к устройству.",
       "При декомпозиции один инженерный контракт с тестами на бриф, не целая фича. Если A можно проверить без подключения B — сначала только A с регрессиями. Укажи, что пока не подключать. Только для неделимого результата укажи indivisible с конкретной причиной. Для параллельных исполнителей укажи непересекающиеся files и разные темы. Сверь отчёт с фактическими правками и проверками.",
-      `Единственный маршрут standard — season-dev-one. При действующей политике проекта доверенная сохранённая локальная родительская TUI создаёт одноразовую техническую привязку автоматически, без ручного адресного файла. Укажи workKind: primary, profile: project-author, topic: ${STAGE_TOPIC}, selection: {kind: standard, object: <новый UUID в нижнем регистре>, source: season, action: capture-dev, artifact: stage-dev-season-<тот же UUID>, limits: one-start/12-minutes}. Это только Season DEV; не подменяй им другие режимы, TRAIN или HELD. Не обходи отказ через shell, другой профиль или бриф.`,
-      "Для адресного офлайн-отчёта действует отдельный файловый допуск: workKind: diagnostic с diagnosticRef доставленного отчёта, только read/ls, без доступа к устройству.",
+      ...(!installed||stageProject?[`Единственный маршрут standard — season-dev-one. При действующей политике проекта доверенная сохранённая локальная родительская TUI создаёт одноразовую техническую привязку автоматически, без ручного адресного файла. Укажи workKind: primary, profile: project-author, topic: ${STAGE_TOPIC}, selection: {kind: standard, object: <новый UUID в нижнем регистре>, source: season, action: capture-dev, artifact: stage-dev-season-<тот же UUID>, limits: one-start/12-minutes}. Это только Season DEV; не подменяй им другие режимы, TRAIN или HELD. Не обходи отказ через shell, другой профиль или бриф.`,
+      "Для адресного офлайн-отчёта действует отдельный файловый допуск: workKind: diagnostic с diagnosticRef доставленного отчёта, только read/ls, без доступа к устройству."]:[]),
       `Приоритет — ближайший сквозной результат, не загрузка мест. Для действительно нужной независимой соседней задачи передай её taskId. Если для результата нужны две готовые независимые части, выдай обе в этом ходе. Для всех кроме последней keepWorking:true. Если остались свободные места, укажи soloReason. ${PARALLEL_REVIEW}`,
       "Roles сам доставляет любой исход. Не опрашивай статус ради отчёта. Для активного плана и профиля: готовь только нужный запас через queue:prepare. После проверки актуальности используй queue:launch с теми же topic, taskId, profile, workKind:primary без повторения брифа. Устаревшее убери queue:drop. Не продолжай поиск сверх запаса.",
     ],
@@ -1754,6 +1772,7 @@ export default function rolesExtension(pi: ExtensionAPI) {
       if(signal?.aborted)throw Error('Отменено до запуска.');
       if(orchestratorOnly && (!workKind||!localMain(ctx)))throw Error('Нужны workKind и доверенная сохранённая главная сессия TUI.');
       if(queue&&(_selection||workKind!=='primary'||diagnosticRef))throw Error('Запас только для обычного primary с taskId в доверенной главной TUI.');
+      if(installed&&!stageProject&&(_selection||diagnosticRef||workKind==='diagnostic'))throw Error('Специальный маршрут не настроен в проекте.');
       const {brief,criteria,...base}=request;
       let assignment:Assignment & {topic:string}={...base,brief:''};
       if(queue!=='launch'&&queue!=='drop'){
@@ -1798,7 +1817,7 @@ export default function rolesExtension(pi: ExtensionAPI) {
       if(!assignment.brief.trim()||assignment.brief.trim().startsWith('@'))throw Error('Передай самостоятельный текст брифа.');
       let stage:StageRequest|undefined,offline:OfflineReport|undefined,saved:string|undefined;
       if(workKind==='diagnostic'){
-        requireDiagnostic(diagnosticRef,ctx.sessionManager.getBranch(),0);
+        requireDiagnostic(diagnosticRef,ctx.sessionManager.getBranch(),0,COMPLETION);
         if(configuredReport(ctx.cwd,diagnosticRef)){
           if(assignment.profile!=='project-author')throw Error('Неверный профиль офлайн-разбора.');
           offline={scope:assignmentScope(ctx,assignment.topic,assignment.brief.trim(),true),topic:assignment.topic,ref:diagnosticRef!};
@@ -1828,7 +1847,7 @@ export default function rolesExtension(pi: ExtensionAPI) {
         }
         if(saved && (fs.realpathSync(path.resolve(ctx.cwd,_selection!.source))!==saved||!fs.statSync(saved).isFile()))throw Error('Изменился источник записи.');
         if(offline&&!offlineRoots(ctx.cwd,offline))throw Error('Нет допуска к этому отчёту.');
-        if(workKind==='diagnostic')requireDiagnostic(diagnosticRef,ctx.sessionManager.getBranch(),0);
+        if(workKind==='diagnostic')requireDiagnostic(diagnosticRef,ctx.sessionManager.getBranch(),0,COMPLETION);
       };
       check();
       const j=await dispatch(ctx,assignment,signal,check,undefined,offline,stage,controlled,scope);
@@ -1981,7 +2000,8 @@ export default function rolesExtension(pi: ExtensionAPI) {
           }
           if(!updated)return;
           if(!ctx.isProjectTrusted()||ctx.sessionManager.getSessionFile()!==current)throw Error('Сессия изменилась.');
-          transaction(dir,()=>saveProfiles(ctx.cwd,updated!,before));
+          const local=fs.existsSync(path.join(ctx.cwd,'.pi','roles-profiles.json'));
+          transaction(!installed||local?dir:path.join(getAgentDir(),'goal-guard-roles','shared-settings'),()=>saveProfiles(ctx.cwd,updated!,before));
           ctx.ui.notify(`Roles: сохранено · активен ${updated.active.toUpperCase()}. Действует для новых выдач.`,'info');
         }catch(e){ctx.ui.notify(String(e),'error');}
       };

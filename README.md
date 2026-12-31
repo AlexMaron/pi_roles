@@ -4,7 +4,17 @@
 
 ## Install and select a model
 
-Tested with Pi 1.12.0. From the target project root, copy the following files (Bash or Git Bash; set `src` to your checkout):
+Tested with Pi 1.12.0. For a global install, keep a single Git checkout in Pi's extensions directory. No wrapper or project copy is needed:
+
+```sh
+git clone https://github.com/AlexMaron/pi_roles.git ~/.pi/agent/extensions/roles
+cd ~/.pi/agent/extensions/roles
+# Subsequent updates: git pull --ff-only, then /reload in Pi.
+```
+
+Build the PTY host in this checkout. Global profiles live in the agent directory; `.pi/roles-profiles.json` and `.pi/agents/developer.md` in a project override the defaults. Existing project job histories and policies remain in place. Projects without a safety file use root stop markers in generic global mode. A private project-specific Roles entry takes precedence if present.
+
+Alternatively, for project-only installation without the global checkout, copy these files from a checkout (Bash or Git Bash):
 
 ```sh
 src=/path/to/pi_roles

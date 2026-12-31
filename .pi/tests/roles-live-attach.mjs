@@ -23,16 +23,26 @@ const backendFiles = process.platform === 'win32'
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'roles-live-')));
 const cwd = path.join(tmp, 'spaced work'), agent = path.join(tmp, 'profile'), outer = path.join(tmp, 'outer');
 const pi = path.join(cwd, '.pi');
-const jobs = path.join(agent, 'goal-guard-roles', createHash('sha256').update(process.platform === 'win32' ? cwd.toLowerCase() : cwd).digest('hex'));
+const globalInstall=process.argv.includes('--global');
+const runtime=globalInstall?path.join(agent,'extensions','roles'):cwd;
+const sourcePi=path.join(runtime,'.pi');
+const ns=globalInstall?'adb-roles':'goal-guard-roles';
+const jobs = path.join(agent, ns, createHash('sha256').update(process.platform === 'win32' ? cwd.toLowerCase() : cwd).digest('hex'));
 for (const dir of ['extensions', 'lib', 'agents']) fs.mkdirSync(path.join(pi, dir), { recursive: true });
 fs.mkdirSync(outer); fs.mkdirSync(agent);
 const missing = discoverLiveBackend(cwd);
 assert(!missing.backend && missing.unavailable, 'no false PTY availability without a local helper');
 for (const name of ['extensions/roles.ts', 'lib/roles-monitor.ts','lib/roles-brief.ts','lib/roles-work.ts','lib/roles-profiles.ts','lib/roles-shell.ts','lib/roles-worktree.ts', 'lib/roles-process.ts', 'lib/model-activity.ts','lib/roles-stage.ts','lib/goal-process.ts', 'lib/roles-live.ts', ...backendFiles]) {
-  fs.mkdirSync(path.dirname(path.join(pi, name)), { recursive: true });
-  fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(pi, name));
+  fs.mkdirSync(path.dirname(path.join(sourcePi, name)), { recursive: true });
+  fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(sourcePi, name));
 }
-const {backend, unavailable}=discoverLiveBackend(cwd);
+if(globalInstall){
+  fs.copyFileSync(new URL('../../index.ts',import.meta.url),path.join(runtime,'index.ts'));
+  fs.writeFileSync(path.join(pi,'roles-stage-policy.json'),'{"enabled":false}');
+  assert(!fs.existsSync(path.join(pi,'extensions','roles.ts')));
+  assert(!discoverLiveBackend(cwd).backend);
+}
+const {backend, unavailable}=discoverLiveBackend(runtime);
 assert(backend, unavailable);
 fs.writeFileSync(path.join(pi, 'agents', 'developer.md'), 'Offline fixture only.');
 fs.writeFileSync(path.join(pi, 'orchestrator-only'), '');
@@ -244,10 +254,10 @@ try {
   assert(!fs.existsSync(path.join(folder(first.job),'view.json')));
   parentMark=raw.length;
   fs.writeFileSync(gate('second'),''); // natural exit also restores the parent terminal
-  await until(()=>rows(parent).some(x=>x.customType==='goal-guard-roles.completion'&&x.content.includes('final second receipt')&&x.details.steer.received.length===1&&x.details.steer.received[0]===messageId),'real report and steer receipt in parent');
+  await until(()=>rows(parent).some(x=>x.customType===ns+'.completion'&&x.content.includes('final second receipt')&&x.details.steer.received.length===1&&x.details.steer.received[0]===messageId),'real report and steer receipt in parent');
   await screen('parent delivery acknowledged',parentMark);
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder(first.job),'exit.json'))).code,0);
-  const receipt=rows(parent).find(x=>x.customType==='goal-guard-roles.completion'&&x.details.jobIds.includes(first.job));
+  const receipt=rows(parent).find(x=>x.customType===ns+'.completion'&&x.details.jobIds.includes(first.job));
   assert.match(receipt.content,/write: успех.*bash: успех.*proof\.txt.*команда завершилась успешно.*1 passed/);
   assert.equal(fs.readFileSync(path.join(cwd,'proof.txt'),'utf8'),'fixture');
   call('roles_dispatch',{...assignment('Warm fixture'),reasoning:'high'});
@@ -256,10 +266,10 @@ try {
   assert.equal(warm.model,'gpt-6.2-sol');assert.equal(warm.reasoning,'high');
   assert(warm.live,'same journal contains native user input');
   fs.writeFileSync(gate('warm'),'');
-  await until(()=>rows(parent).some(x=>x.customType==='goal-guard-roles.completion'&&x.details.jobIds.includes(warm.job)),'warm completion');
+  await until(()=>rows(parent).some(x=>x.customType===ns+'.completion'&&x.details.jobIds.includes(warm.job)),'warm completion');
   parentMark=raw.length;
   call('roles_dispatch',{...assignment('Clamp fixture'),profile:'isolated',level:'junior',reasoning:'medium'});
-  const rejected=await until(()=>rows(parent).find(x=>x.customType==='goal-guard-roles.completion'&&x.content.includes('Работа не началась')),'PTY startup mismatch delivered');
+  const rejected=await until(()=>rows(parent).find(x=>x.customType===ns+'.completion'&&x.content.includes('Работа не началась')),'PTY startup mismatch delivered');
   const rejectedId=rejected.details.jobIds[0];
   assert(fs.existsSync(path.join(folder(rejectedId),'exit.json')));
   assert(!rows(callsFile).some(x=>x.job===rejectedId),'no provider call on the rejected PTY');
