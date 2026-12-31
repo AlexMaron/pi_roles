@@ -836,7 +836,12 @@ function steerWorker(pi: ExtensionAPI, jobId: string, pty: boolean) {
     try{const file=path.join(metaFolder,MODEL_META);fs.writeFileSync(file+'.next',JSON.stringify({jobId,stats}),{mode:0o600});fs.renameSync(file+'.next',file);}catch{/* Never retry a request because attribution could not be written. */}
   };
   pi.on('message_end',e=>{if(e.message.role==='assistant')observe('finished',e.message);});
-  pi.on('before_agent_start',(e,c)=>{if(allowed&&offline){const roots=offlineRoots(c.cwd,offline);if(roots)return {systemPrompt:e.systemPrompt+'\nСпециальный режим: отдельный офлайн-разбор отчёта. Общий стартовый обзор проекта для этого назначения пропусти. Начни с ls каждого ТОЧНОГО каталога отдельно: '+roots.join('; ')+'. Не перечисляй родительский каталог. Только read/ls этих материалов и read связанных .py в разрешённой области. Если данных недостаточно — дай финальный отчёт с пределом свидетельств.'};}if(allowed&&stageJob){try{checkedStageJob(c.cwd,stageJob);}catch{return;}
+  pi.on('before_agent_start',(e,c)=>{
+    if(allowed&&!offline&&!stageJob&&c.model?.provider==='free-claude-code'&&c.model.id==='llamacpp/qwen4-35b-a3b'){
+      const rule='Не пиши промежуточные рассуждения, планы, пересказ задачи и черновики кода в текстовом ответе. Текст — только для итогового отчёта или препятствия.';
+      if(!e.systemPrompt.includes(rule))return {systemPrompt:e.systemPrompt+'\n'+rule};
+    }
+    if(allowed&&offline){const roots=offlineRoots(c.cwd,offline);if(roots)return {systemPrompt:e.systemPrompt+'\nСпециальный режим: отдельный офлайн-разбор отчёта. Общий стартовый обзор проекта для этого назначения пропусти. Начни с ls каждого ТОЧНОГО каталога отдельно: '+roots.join('; ')+'. Не перечисляй родительский каталог. Только read/ls этих материалов и read связанных .py в разрешённой области. Если данных недостаточно — дай финальный отчёт с пределом свидетельств.'};}if(allowed&&stageJob){try{checkedStageJob(c.cwd,stageJob);}catch{return;}
     return {systemPrompt:e.systemPrompt+'\nРежим этого проверенного назначения: guarded-afk-stages. Только roles_run_guarded_stage без аргументов для назначенного ограниченного сбора Season DEV. Прочие команды и инструменты, TRAIN/HELD и повтор исключены. Учитывай отказ раннера; не считай сбор зачётом критерия.'};}});
   const record = (event: object) => {
     if (liveFolder) fs.appendFileSync(path.join(liveFolder, "events.jsonl"), JSON.stringify(event) + "\n");

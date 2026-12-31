@@ -36,6 +36,7 @@
 !/.pi/tests/roles-shell.test.mjs
 !/.pi/tests/roles-slices.test.mjs
 !/.pi/tests/roles-worktree.test.mjs
+!/.pi/tests/roles-qwen-prompt.mjs
 !/.pi/tests/roles-steer.mjs
 !/.pi/tests/roles-warm.mjs
 !/.pi/agents/
