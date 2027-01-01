@@ -1,5 +1,5 @@
 import {PRIMARY_WORK,jobHeading,reportedObstacle,requireDiagnostic,selectedAssignment,SLICE_POLICY,PROFILE_POLICY,PARALLEL_REVIEW,SOLO_FORMAT,explainsIdle,explainsReserve,sliceInput,sliceBrief,checkAfkCommand,checkParallel,inSlice,toolFact,resultFact,workEvidence,type Slice} from '../lib/roles-work.ts';
-import {acceptTree,checkWorkerTree,prepareTree,retireTree,resumeGitFact,reviewTree,scope as treeFiles,treePolicy,treeRoot,treeShellIssue,treeShellReason,type Tree} from '../lib/roles-worktree.ts';
+import {acceptTree,checkWorkerTree,prepareTree,retireTree,resumeGitFact,reviewGuide,reviewTree,scope as treeFiles,treePolicy,treeRoot,treeShellIssue,treeShellReason,type Tree} from '../lib/roles-worktree.ts';
 import {blockNames,developerShellIssue,searchRoot,tempEnv} from '../lib/roles-shell.ts';
 import {capacity,catalog,choose,classes,editProfiles,efforts,initialProfiles,modes,readProfiles,saveProfiles,teamHint,type Mode,type Profiles} from '../lib/roles-profiles.ts';
 import { spawn } from "node:child_process";
@@ -1904,7 +1904,8 @@ export default function rolesExtension(pi: ExtensionAPI) {
         if(action==='review'){
           const result=reviewTree(ctx.cwd,j.tree,j.files);
           fs.writeFileSync(record,result.tree,{mode:0o600});
-          return {content:[{type:'text' as const,text:`Каталог: ${folder}\nБаза: ${j.tree.base}\ntree: ${result.tree}\n${result.stat||'Нет изменений'}. Это не приёмка.`}],details:{folder,...result}};
+          const sessionFile=journal(dir,ownerOf(j));
+          return {content:[{type:'text' as const,text:`Каталог: ${folder}\nБаза: ${j.tree.base}\ntree: ${result.tree}\n${result.stat||'Нет изменений'}. Это не приёмка.\n${reviewGuide(j.tree,result.tree,sessionFile)}`}],details:{folder,...result,sessionFile}};
         }
         if(loopStopped(dir,j))throw Error('Автоостановка: доступен только review, требуется доработка.');
         if(action!=='accept'||!tree||exit.code!==0||exit.signal||exit.error||fs.readFileSync(record,'utf8')!==tree)throw Error('Нужны успешный выход и проверенный tree этого отчёта.');

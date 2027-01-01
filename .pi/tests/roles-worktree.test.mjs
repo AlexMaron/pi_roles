@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {prepareTree,reviewTree,acceptTree,retireTree,resumeGitFact,checkWorkerTree,treeShellIssue,treeShellReason} from '../lib/roles-worktree.ts';
+import {prepareTree,reviewGuide,reviewTree,acceptTree,retireTree,resumeGitFact,checkWorkerTree,treeShellIssue,treeShellReason} from '../lib/roles-worktree.ts';
 const git=(dir,...args)=>execFileSync('git',['-C',dir,...args],{encoding:'utf8'}).trim();
 function fixture(t){
   const cwd=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'roles-tree-'))),main=path.join(cwd,'project');
@@ -27,6 +27,21 @@ test('resume reports the configured Git HEAD and time, distinguishes untracked a
   const staged=resumeGitFact(cwd);assert.match(staged,/незакоммиченные/);assert(!staged.includes('private-name'));
   git(main,'commit','-qm','private subject');const next=resumeGitFact(cwd);assert.notEqual(next,first);assert.match(next,/чистая/);assert(!next.includes('private'));
   fs.unlinkSync(path.join(cwd,'.pi','roles-worktree.json'));assert.equal(resumeGitFact(cwd),undefined);
+});
+test('review guide locates the session and shows exactly the staged snapshot, not newer edits or HEAD',t=>{
+  const {cwd,main}=fixture(t),files=['project/a.py','project/new file.py'];
+  const {root,tree}=prepareTree(cwd,randomUUID(),files);
+  write(root,'a.py','reviewed');write(root,'new file.py','added');
+  const result=reviewTree(cwd,tree,files),sessionFile=path.join(cwd,'session owner','session.jsonl');
+  const guide=reviewGuide(tree,result.tree,sessionFile);
+  assert(guide.includes(JSON.stringify(sessionFile.split(path.sep).join('/'))));
+  const cmd=guide.split('\n')[0].split(': ').at(-1).split(' ');
+  assert.deepEqual(cmd,['git','-C','project','diff','--no-ext-diff','--no-textconv',tree.base,result.tree]);
+  write(root,'a.py','later');write(cwd,'b.py','unrelated');git(main,'commit','-qam','other');
+  const patch=execFileSync(cmd[0],cmd.slice(1),{cwd,encoding:'utf8'});
+  assert.match(patch,/\+reviewed/);assert.match(patch,/\+added/);assert.doesNotMatch(patch,/later|unrelated/);
+  for(const repo of ['my project','x;echo','$(whoami)','..'])assert(!reviewGuide({...tree,repo},result.tree,sessionFile).includes('git -C'));
+  assert(!reviewGuide(tree,'HEAD;echo',sessionFile).includes('git -C'));
 });
 test('staged deletion is rechecked on each accept, with no main update on rejection',t=>{
   const {cwd,main}=fixture(t),files=['project/a.py'],id=randomUUID(),{root,tree}=prepareTree(cwd,id,files);

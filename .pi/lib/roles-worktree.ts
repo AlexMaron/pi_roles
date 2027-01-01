@@ -142,6 +142,12 @@ export function reviewTree(cwd:string,t:Tree,files:string[]){
   if(paths.some(p=>!names.includes(p)))throw Error('Индекс вне границ поручения.');
   return {tree,paths,stat:git(dir,'diff','--stat',t.base,tree)};
 }
+// Compare immutable objects in the shared Git database, not a moving HEAD or a staged worktree.
+export function reviewGuide(t:Tree,tree:string,sessionFile:string){
+  const diff=/^[a-zA-Z0-9_.-]+$/.test(t.repo)&&safe(t.repo)&&oid.test(t.base)&&oid.test(tree)
+    ?`Из корня проекта: git -C ${t.repo} diff --no-ext-diff --no-textconv ${t.base} ${tree}\n`:'';
+  return diff+'Дочитай нужный контекст в worktree. При расхождении или риске сверь вызов и результат по toolCallId в журнале сессии (может содержать другие поручения): '+JSON.stringify(sessionFile.split(path.sep).join('/'));
+}
 export type FileRemoval={from:string;to?:string};
 export function acceptTree(cwd:string,t:Tree,files:string[],expected:string,job:string,checkRemovals?:(changes:FileRemoval[])=>void){
   if(!uuid.test(job)||!oid.test(expected))throw Error('Нужен идентификатор проверенного дерева.');
