@@ -62,13 +62,15 @@ export class RoleProcesses {
           this.samples.set(ref.key, { until: Infinity, retired: false });
         }
         let sample = new Map<number, ProcessObservation>();
-        try { sample = await this.probe(refs.map(ref => ref.pid)); }
+        try { sample = await this.probe(refs.map(ref => ref.pid), true); }
         catch { /* Failure to prove retirement never releases a lease. */ }
         const until = this.now() + RETRY_MS;
         for (const ref of refs) {
           const observation = sample.get(ref.pid);
           const retired = observation === 'gone' || (observation !== undefined && (
-            validIdentity(ref.startFileTime) ? observation.startFileTime !== ref.startFileTime
+            // CIM timestamps are rounded. Only a substantially later birth proves reuse.
+            observation.approximate ? ref.startFileTime === undefined && ref.latestStart !== undefined && processStartedMs(observation.startFileTime) > ref.latestStart + 1000
+            : validIdentity(ref.startFileTime) ? observation.startFileTime !== ref.startFileTime
               : ref.latestStart !== undefined && processStartedMs(observation.startFileTime) > ref.latestStart
           ));
           this.samples.set(ref.key, { until, retired });

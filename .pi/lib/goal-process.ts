@@ -58,14 +58,16 @@ public static class PiGoalProcess {
     parentGone.Set();
   }
 
-  public static int QueryBatch(string pids) {
+  public static uint[] QueryBatch(string pids) {
+    var denied = new System.Collections.Generic.List<uint>();
     foreach (string item in pids.Split(',')) {
       uint pid = UInt32.Parse(item, CultureInfo.InvariantCulture);
       Console.Write(item + " ");
       int status = Run(pid, "");
       if (status != 0) Console.WriteLine("-" + status);
+      if (status == ${FAILURE}) denied.Add(pid);
     }
-    return 0;
+    return denied.ToArray();
   }
 
   public static int Run(uint pid, string expected) {
@@ -101,7 +103,20 @@ public static class PiGoalProcess {
   }
 }
 '@
-  if ($env:PI_GOAL_PROCESS_BATCH) { exit ([PiGoalProcess]::QueryBatch($env:PI_GOAL_PROCESS_BATCH)) }
+  if ($env:PI_GOAL_PROCESS_BATCH) {
+    $denied = [PiGoalProcess]::QueryBatch($env:PI_GOAL_PROCESS_BATCH)
+    if ($env:PI_GOAL_PROCESS_COARSE -ne '1') { exit 0 }
+    foreach ($id in $denied) {
+      try {
+        $row = CimCmdlets\Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$id" -Property ProcessId,CreationDate -ErrorAction Stop
+        if ($row.ProcessId -eq $id -and $row.CreationDate -is [datetime]) {
+          $birth = $row.CreationDate.ToUniversalTime().ToFileTimeUtc()
+          [Console]::WriteLine("$id cim:$birth")
+        }
+      } catch { } # No timestamp is not evidence of exit.
+    }
+    exit 0
+  }
   exit ([PiGoalProcess]::Run([uint32]$env:PI_GOAL_PROCESS_PID, $env:PI_GOAL_PROCESS_START))
 } catch {
   exit ${FAILURE}
@@ -147,14 +162,15 @@ export function identifyProcess(pid: number): ProcessRef {
   return { pid, startFileTime };
 }
 
-export type ProcessObservation = ProcessRef | 'gone' | undefined;
+export type ProcessObservation = (ProcessRef & { approximate?: boolean }) | 'gone' | undefined;
 
 /** Async batch using the same kernel query. Missing/denied/timed out is unknown, not an exit. */
-export async function probeProcesses(pids: readonly number[]): Promise<Map<number, ProcessObservation>> {
+export async function probeProcesses(pids: readonly number[], allowApproximate = false): Promise<Map<number, ProcessObservation>> {
   const batch = [...new Set(pids)].filter(pid => Number.isInteger(pid) && pid > 0 && pid <= 0xffffffff);
   const result = new Map<number, ProcessObservation>();
   if (process.platform !== 'win32' || !batch.length) return result;
   const { file, options } = helper(0, '', batch.join(','));
+  Object.assign(options.env, { PI_GOAL_PROCESS_COARSE: allowApproximate ? '1' : '0' });
   const allowed = new Set(batch);
   return await new Promise(resolve => {
     execFile(file, args, { ...options, encoding: 'utf8', timeout: STARTUP_TIMEOUT_MS, maxBuffer: 65_536 }, (error, stdout) => {
@@ -164,6 +180,7 @@ export async function probeProcesses(pids: readonly number[]): Promise<Map<numbe
         if (!allowed.has(pid)) continue;
         if (value === `-${GONE}`) result.set(pid, 'gone');
         else if (validIdentity(value)) result.set(pid, { pid, startFileTime: value });
+        else if (allowApproximate && value?.startsWith('cim:') && validIdentity(value.slice(4))) result.set(pid, { pid, startFileTime: value.slice(4), approximate: true });
       }
       resolve(result);
     });

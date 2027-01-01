@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import { RoleProcesses, processStartedMs } from '../lib/roles-process.ts';
 import { probeProcesses } from '../lib/goal-process.ts';
 
+test('denied handle: rounded CIM birth only retires provably older unpinned jobs', {skip:process.platform!=='win32'}, async()=>{
+  const pid=process.pid, startFileTime='134431765987467730', birth=processStartedMs(startFileTime);
+  const checks=new RoleProcesses(async (pids,allow)=>allow?new Map([[pid,{pid,startFileTime,approximate:true}]]):new Map());
+  const refs=[{latestStart:birth-86400000},{latestStart:birth-1},{latestStart:birth+1},{},{latestStart:birth-86400000,startFileTime:String(BigInt(startFileTime)+1n)}].map((r,i)=>({...r,pid,key:String(i)}));
+  assert(refs.every(r=>checks.busy(r)));await checks.ready();
+  assert.deepEqual(refs.map(r=>checks.busy(r)),[false,true,true,true,true]);
+});
+
 test('identity evidence is per record, batched and cached; unknown fails closed', { skip: process.platform !== 'win32' }, async () => {
   const pid = process.pid; // Existing unrelated occupant for all historical records.
   const sample = (await probeProcesses([pid])).get(pid);
