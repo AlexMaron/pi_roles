@@ -42,13 +42,15 @@ export function quietAlert(file:string){
     return `${name}: ${5+Math.floor(elapsed/60000)} мин без обновлений. Длительность не доказывает зависание. Сверь последний вызов и результат, при необходимости передай уточнение. Не дублируй поручение, не опрашивай статус.`;
   }catch{return;}
 }
-export function stopSummary(file:string){
+export function stopInfo(file:string){
   try{
     const s=JSON.parse(readFileSync(file,'utf8'));
-    if(s.kind!=='tests'||![s.repeats,s.passed,s.seconds,s.errors].every(Number.isFinite))return '';
-    return `Одна команда pytest: ${s.repeats} раз по ${s.passed} passed за ${s.seconds} с без правок; ошибок инструментов за период: ${s.errors}. Это не подтверждение финальной команды. Проверь сохранённую реализацию, не заказывай переписывание без конкретного пробела. `;
-  }catch{return '';}
+    if(s.kind==='refusal'&&s.repeats===6&&s.period===2)return {kind:'refusal',summary:'Защита shell шесть раз отклонила одну команду. Между отказами повторялся другой вызов без нового результата. Не повторяй запрещённую команду. '};
+    if(s.kind!=='tests'||![s.repeats,s.passed,s.seconds,s.errors].every(Number.isFinite))return;
+    return {kind:'tests',summary:`Одна команда pytest: ${s.repeats} раз по ${s.passed} passed за ${s.seconds} с без правок; ошибок инструментов за период: ${s.errors}. Это не подтверждение финальной команды. Проверь сохранённую реализацию, не заказывай переписывание без конкретного пробела. `};
+  }catch{return;}
 }
+export function stopSummary(file:string){return stopInfo(file)?.summary??'';}
 // A failed parameter case can survive many edits even as the traceback changes.
 // Count distinct test-edit rounds, never diagnostic reruns. This is advice only.
 function testRepair(){
@@ -98,11 +100,40 @@ function testRepair(){
     }
   };
 }
+// Only a guard receipt can identify a refused command. A changing trailing
+// echo label is irrelevant for repetition, never for permission or evidence.
+function refusalLoop(){
+  let key='',gap='',between='',first=0,count=0;
+  function reset(){key=gap=between='';count=0;}
+  function observe(turn:number,r:TurnEndEvent['toolResults'][number],cmd:string,denied?:string){
+    if(!denied&&(!key||gap||r.isError||/\b(?:pytest|unittest)\b/i.test(cmd)))return reset();
+    const label=/;[ \t]*echo[ \t]+([A-Za-z0-9_-]+)$/.exec(cmd.trim());
+    const hash=digest([r.toolName,label?cmd.trim().slice(0,label.index):cmd.trim()]);
+    if(!denied){
+      const lines=r.content.map(x=>x.type==='text'?x.text:'').join('\n').trimEnd().split(/\r?\n/);
+      if(label&&lines.at(-1)===label[1])lines.pop();
+      // Ignore only a generated leaf in a Roles job temp directory, not arbitrary paths.
+      gap=digest([hash,lines.map(line=>line.replace(/([\\/][0-9a-f-]{36}[\\/]tmp[\\/]tmp)[a-z0-9_]{8}$/i,'$1<random>'))]);
+      return;
+    }
+    const signature=digest([denied,hash]);
+    if(key!==signature||(count>=2&&gap!==between)){
+      reset();key=signature;first=turn;
+    }
+    between=gap;gap='';count++;
+    if(!between)return; // direct repetitions remain under the ordinary (including compacted) bounds
+    const cycle={kind:'refusal',first,last:turn,repeats:count,period:2};
+    if(count===3)return {warning:'Roles трижды отклонил одну и ту же команду. Не повторяй её с другими метками вывода. Используй разрешённый инструмент или сообщи о препятствии.',...cycle};
+    if(count===5)return {notify:true,...cycle};
+    if(count===6)return {stop:cycle};
+  }
+  return {reset,observe};
+}
 export function loopMonitor(){
   const repair=testRepair(),ordinary=ordinaryLoops();
-  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean)=>{
+  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean,refusal?:{id:string;kind:string})=>{
     const advice=repair(event);
-    return ordinary(event,cwd,files,compacted)??(advice?{advice}:undefined);
+    return ordinary(event,cwd,files,compacted,refusal)??(advice?{advice}:undefined);
   };
 }
 function ordinaryLoops(){
@@ -110,8 +141,9 @@ function ordinaryLoops(){
   const turns:{hash:string;turn:number;failure:boolean}[]=[];
   const tests=new Map<string,{hash:string;turn:number;first:number;at:number;count:number}>();
   let level=0,errors=0,step=0;
-  function reset(){turns.length=0;failed=0;warned=false;tests.clear();level=errors=0;}
-  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean)=>{
+  const refused=refusalLoop();
+  function reset(){turns.length=0;failed=0;warned=false;tests.clear();level=errors=0;refused.reset();}
+  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean,refusal?:{id:string;kind:string})=>{
     const m=event.message,results=event.toolResults;
     const calls=m?.role==='assistant'?m.content.filter(c=>c.type==='toolCall'):[];
     if(!results?.length||results.length!==calls.length||results.some((r,i)=>r.toolCallId!==calls[i].id||r.toolName!==calls[i].name||(!r.isError&&!reads.has(r.toolName)))){reset();return;}
@@ -121,8 +153,12 @@ function ordinaryLoops(){
     step++;
     for(const [k,v] of tests)if(step-v.turn>6)tests.delete(k);
     errors+=results.filter(r=>r.isError).length;
-    if(results.length===1&&['bash','powershell'].includes(results[0].toolName)){
+    const shell=results.length===1&&['bash','powershell'].includes(results[0].toolName);
+    let refusalResult:ReturnType<typeof refused.observe>;
+    if(!shell)refused.reset();
+    if(shell){
       const r=results[0],cmd=String(calls[0].arguments.command??'');
+      refusalResult=refused.observe(event.turnIndex,r,cmd,refusal&&r.isError&&refusal.id===r.toolCallId?refusal.kind:undefined);
       if(/(?:^|[\s/\\])pytest(?:\.exe)?(?:\s|$)/i.test(cmd)){
         const text=r.content.map(x=>x.type==='text'?x.text:'').join('\n').trim().replace(/\b(in |took )\d+(?:\.\d+)?s\b/g,'$1<s>');
         const pass=text.match(/\b([1-9]\d*) passed\b/);
@@ -165,5 +201,6 @@ function ordinaryLoops(){
     // Distinct failures alone are not proof of a cycle. Report once, do not abort.
     if(failed===8)return {notify:true,first:turns[n-failed].turn,last:event.turnIndex};
     if(!failure&&!turns.slice(-3,-1).some(t=>t.hash===hash))warned=false;
+    return refusalResult;
   };
 }

@@ -92,6 +92,14 @@ export default function(pi) {
         const texts=context.messages.filter(x=>x.role==='user').map(x=>flatten(x.content));
         const last=texts.at(-1)??'', job=process.env.PI_ROLES_STEER_JOB;
         if(job) {
+          if(texts.some(t=>t.includes('Refusal fixture'))){
+            const n=context.messages.filter(m=>m.role==='toolResult').length;
+            if(n<13){
+              // cp --help is harmless even if the guard regresses.
+              message.content=[{type:'toolCall',id:'probe_'+n,name:'bash',arguments:{command:(n%2?'echo probe':'cp --help')+'; echo marker'+n}}];
+              message.stopReason='toolUse';stream.push({type:'done',reason:'toolUse',message});stream.end();return;
+            }
+          }
           if(last.includes('First fixture') && !context.messages.some(m=>m.role==='toolResult')){
             message.content=[{type:'toolCall',id:'fixture_write',name:'write',arguments:{path:'proof.txt',content:'fixture'}},
               {type:'toolCall',id:'fixture_check',name:'bash',arguments:{command:'echo 1 passed'}}];
@@ -275,6 +283,15 @@ try {
   assert(!rows(callsFile).some(x=>x.job===rejectedId),'no provider call on the rejected PTY');
   assert(!rows(path.join(folder(rejectedId),'events.jsonl')).some(x=>x.type==='agent_start'));
   await screen('parent delivery acknowledged',parentMark);
+  call('roles_dispatch',{...assignment('Refusal fixture'),topic:'refusal-cycle',profile:'isolated'});
+  const halted=await until(()=>rows(parent).find(x=>x.customType===ns+'.completion'&&x.details.loopStopped),'alternating guard refusal delivered');
+  const haltedDir=folder(halted.details.jobIds[0]);
+  assert.equal(rows(path.join(haltedDir,'shell-blocks.jsonl')).length,6);
+  const stop=JSON.parse(fs.readFileSync(path.join(haltedDir,'post-compact-stop.json'),'utf8'));
+  assert.equal(stop.kind,'refusal');assert.equal(stop.repeats,6);
+  assert.match(halted.content,/Результат не принят/);
+  assert.match(halted.content,/Защита shell шесть раз отклонила/);
+  assert.doesNotMatch(halted.content,/после успешных повторов/);
   assert(!fs.existsSync(path.join(tmp,'recursive')));
   console.log(`${backend.kind} /roles: real worker TTY=${first.tty}; pid ${first.pid} stayed the same over detach and reattach; steer: no confirm, cancelled and foreign calls left empty queues, one queued and received; native input, resize, second-client refusal, exit/report and warm reuse OK`);
 } finally {

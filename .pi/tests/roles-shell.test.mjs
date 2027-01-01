@@ -44,6 +44,47 @@ test('pytest loops survive different diagnostic output and durations, not edits 
   for(let j=0;j<10;j++)assert(!call('pytest suite117',`${j+1} passed in 1s`));
 });
 
+function refusals(dir='.',files=[]){
+  let i=0;const monitor=loopMonitor();
+  function call(command,text,receipt,failed=!!receipt){
+    const id=String(++i),toolName='bash';
+    const event={turnIndex:i,message:{role:'assistant',content:[{type:'toolCall',name:toolName,id,arguments:{command}}]},toolResults:[{toolName,toolCallId:id,isError:failed,content:[{type:'text',text}]}]};
+    return monitor(event,dir,files,false,receipt?{id:receipt==='stale'?'old':id,kind:receipt}:undefined);
+  }
+  return {
+    deny:(kind='replace',body='blocked',failed=true)=>call(`${body}; echo D${i}`,'Roles: refused',kind,failed),
+    probe:(value='',body='probe')=>call(`${body}; echo G${i}`,`C:\\jobs\\12345678-1234-1234-1234-123456789abc\\tmp\\tmp${String(i).padStart(8,'0')}\r\n${value}G${i}\n`),
+  };
+}
+test('guard refusals alternate with the same temp probe: warn, notify, stop without leaking the command',()=>{
+  const f=refusals();
+  for(let n=1;n<=6;n++){
+    if(n>1)assert(!f.probe());
+    const r=f.deny();
+    if(n===3)assert.match(r.warning,/отклонил/);
+    else if(n===5)assert.equal(r.notify,true);
+    else if(n===6)assert.deepEqual(r.stop,{kind:'refusal',first:1,last:11,repeats:6,period:2});
+    else assert(!r);
+  }
+});
+test('guard loop needs matched refusals and a stable intervening result, command and reason',()=>{
+  for(const variant of ['untrusted','stale','success','body','reason','probe','progress','pytest','extra']){
+    const f=refusals();
+    for(let i=0;i<9;i++){
+      const kind=variant==='untrusted'?null:variant==='stale'?'stale':variant==='reason'&&i%2?'delete':'replace';
+      assert(!f.deny(kind,variant==='body'?`blocked ${i}`:'blocked',variant!=='success'),variant);
+      assert(!f.probe(variant==='progress'?`new result ${i}\n`:'',variant==='probe'?`probe ${i}`:variant==='pytest'?'pytest suite':'probe'),variant);
+      if(variant==='extra')assert(!f.probe());
+    }
+  }
+});
+test('real file progress breaks an alternating refusal sequence',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'roles-refusal-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const f=refusals(dir,['file.py']);
+  for(let i=0;i<7;i++){
+    assert(!f.deny());assert(!f.probe());fs.writeFileSync(path.join(dir,'file.py'),'x'.repeat(i+1));
+  }
+});
 function repairFixture(){
   const monitor=loopMonitor();let i=0;
   function send(name,args,text='',isError=false,paired=true){
