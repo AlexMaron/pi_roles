@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {explainsIdle,checkAfkCommand,checkParallel,WorkConflict,sliceInput,sliceBrief,toolFact,testCounts,resultFact,workEvidence} from '../lib/roles-work.ts';
+import {explainsIdle,explainsReserve,checkAfkCommand,checkParallel,WorkConflict,sliceInput,sliceBrief,toolFact,testCounts,resultFact,workEvidence} from '../lib/roles-work.ts';
 
 function fixture(t){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'roles-slices-')));
@@ -16,6 +16,8 @@ const b={topic:'part-b',split:true,files:['src/b.py','src/test_b.py']};
 test('soloReason: inspect sibling branches, not just the dependent integration',()=>{
   const a='файлы | обновить обработчик | один и тот же runner.py | оба меняют start()',b='ресурс | проверить ввод | устройство занято | владелец ведёт бой';
   const last='остаток | проверить восстановление | чтение и запись уже приняты';
+  for(const s of ['запас | H | для дообучения нет подтверждённых групп','запас | H | нет групп | обучение требует входа'])assert(explainsReserve(s));
+  for(const s of ['запас | H | нет','запас | H | оба места заняты','запас | H |','запас | H'])assert(!explainsReserve(s));
   for(const s of [a,b,a+'\n'+b,last])assert.equal(explainsIdle(s),true,s);
   for(const s of ['интеграция ждёт A и B','вход | источник | нет схемы','вход | источник | нет схемы | нет схемы',a+'\n'+last,a+'\nнет пары','остаток | нет задач | нет','доступ | запись | — | тест невозможен'])assert.equal(explainsIdle(s),false,s);
 });

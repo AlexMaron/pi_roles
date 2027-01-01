@@ -18,7 +18,7 @@ export const SOLO_FORMAT='По строке на соседнюю ветвь: в
 // prevent the actual assignment from starting or require a duplicate dispatch.
 export function explainsReserve(text:string){
   const lines=text.trim().split(/\r?\n/);
-  return lines.every(line=>/^запас\s*\|/.test(line)&&!/(?:мест[ао]?|слот\S*|пул\S*|исполнител\S*|developer)\s+занят|занят\S*\s+(?:оба |все )?(?:мест|слот|пул|исполнител|developer)/iu.test(line)&&explainsIdle(line.replace(/^запас/,'вход')));
+  return lines.every(line=>/^запас\s*\|/.test(line)&&!/(?:мест[ао]?|слот\S*|пул\S*|исполнител\S*|developer)\s+занят|занят\S*\s+(?:оба |все )?(?:мест|слот|пул|исполнител|developer)/iu.test(line)&&explainsIdle(line.replace(/^запас/,line.split('|').length===3?'остаток':'вход')));
 }
 export function explainsIdle(text:string){
   if(!text.trim())return false;
