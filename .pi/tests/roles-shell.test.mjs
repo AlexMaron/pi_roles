@@ -44,6 +44,44 @@ test('pytest loops survive different diagnostic output and durations, not edits 
   for(let j=0;j<10;j++)assert(!call('pytest suite117',`${j+1} passed in 1s`));
 });
 
+function repairFixture(){
+  const monitor=loopMonitor();let i=0;
+  function send(name,args,text='',isError=false,paired=true){
+    const id=String(++i);
+    return monitor({turnIndex:i,message:{role:'assistant',content:[{type:'toolCall',name,id,arguments:args}]},toolResults:[{toolCallId:paired?id:'wrong',toolName:name,isError,content:[{type:'text',text}]}]},'.',[],false);
+  }
+  const edit=(path='project/test_fit.py',error=false)=>send('edit',{path},'',error);
+  const run=(label='publish',error='assert 0 == 1')=>send('bash',{command:`python -m pytest -k fit ${i%2?'| tail -4':''}`},`E     ${error}\r\nFAILED project/test_fit.py::TestFit::test_fit[${label}] - case ${i}\r\n1 failed, 2 passed`,i%2===0);
+  return {send,edit,run};
+}
+test('pytest test-only repair: one advisory after five edit rounds, never a stop, even with changing traces and masked exits',()=>{
+  const {send,edit,run}=repairFixture();assert(!run());
+  for(let i=1;i<=10;i++){
+    edit();send('write',{path:'project\\fit_test.py'});send('read',{path:'project/fit.py'});
+    const result=run();
+    if(i===5){assert.deepEqual(Object.keys(result),['advice']);assert.match(result.advice,/Не меняй существующие API или старые проверки/);assert(!result.advice.includes('publish'));}
+    else assert(!result);
+  }
+});
+test('pytest repair advice needs a recurring diagnostic on distinct versions, including split trace and summary',()=>{
+  const f=repairFixture();
+  for(let i=0;i<8;i++){f.edit();assert(!f.run('publish',`assert ${i} == 99`));}
+  const trace=()=>f.send('bash',{command:'pytest -k fit | grep Error'},'E   KeyError: missing');
+  assert(!trace());assert(!trace());assert.match(trace().warning,/Повторяются/); // ordinary loop detection still runs
+  f.edit();assert(!f.run('publish',''));assert(!trace());
+  f.edit();assert(!f.run('publish',''));assert(trace()?.advice);
+});
+test('pytest repairs do not pool parameter cases, reruns, failed edits or rounds across a reset',()=>{
+  for(const reset of [f=>f.edit('project/fit.py'),f=>f.run('stop'),f=>f.send('bash',{command:'pytest'},'2 passed, 3 deselected in 0.1s'),f=>f.send('edit',{path:'test_fit.py'},'',false,false)]){
+    const f=repairFixture();assert(!f.run());
+    for(let i=0;i<4;i++){f.edit();assert(!f.run());}
+    reset(f);f.edit();assert(!f.run());
+  }
+  const f=repairFixture();
+  for(let i=0;i<10;i++){f.edit('test_fit.py',true);assert(!f.run());}
+  for(let i=0;i<10;i++){f.edit();assert(!f.run(i%2?'publish':'stop'));}
+});
+
 // Dangerous strings are inputs to the preflight, never evaluated.
 test('Developer: reject destructive shell operations in compounds and inline interpreters',()=>{
   for(const cmd of [

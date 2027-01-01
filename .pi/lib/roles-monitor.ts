@@ -49,7 +49,63 @@ export function stopSummary(file:string){
     return `Одна команда pytest: ${s.repeats} раз по ${s.passed} passed за ${s.seconds} с без правок; ошибок инструментов за период: ${s.errors}. Это не подтверждение финальной команды. Проверь сохранённую реализацию, не заказывай переписывание без конкретного пробела. `;
   }catch{return '';}
 }
+// A failed parameter case can survive many edits even as the traceback changes.
+// Count distinct test-edit rounds, never diagnostic reruns. This is advice only.
+function testRepair(){
+  let previous=new Map<string,number>(),edited=false,sent=false,round=0;
+  const symptoms=new Map<string,Set<number>>();
+  function clear(){previous.clear();symptoms.clear();edited=false;round=0;}
+  return (event:TurnEndEvent)=>{
+    if(sent||event.message?.role!=='assistant')return;
+    const calls=event.message.content.filter(c=>c.type==='toolCall'),results=event.toolResults;
+    if(!results?.length||calls.length!==results.length||results.some((r,i)=>r.toolCallId!==calls[i].id||r.toolName!==calls[i].name))return clear();
+    if(results.some(r=>r.toolName==='edit'||r.toolName==='write')){
+      if(results.some(r=>!['edit','write'].includes(r.toolName)))return clear();
+      for(const [i,r] of results.entries())if(!r.isError){
+        const name=String(calls[i].arguments.path??'').split(/[\\/]/).pop()!;
+        if(!/^(?:test_.*|.*_test)\.py$/.test(name))return clear();
+        if(!edited)round++;
+        edited=true;
+      }
+      return;
+    }
+    if(results.length!==1||!['bash','powershell'].includes(results[0].toolName))return;
+    if(!/(?:^|[\s/\\])pytest(?:\.exe)?(?:\s|$)/i.test(String(calls[0].arguments.command??'')))return;
+    const r=results[0],text=r.content.map(x=>x.type==='text'?x.text:'').join('\n').replace(/\x1b\[[0-9;]*m/g,'');
+    const ids=new Set<string>();
+    for(const [,line] of text.matchAll(/^FAILED ([^\r\n]+\.py::[^\r\n]+)/gm)){
+      const id=line.split(' - ')[0];
+      if(id.includes('[')&&!id.endsWith(']'))continue; // ambiguous truncated parameter
+      ids.add(digest(id.replaceAll('\\','/')));
+    }
+    if(!ids.size){
+      if(/^FAILED /m.test(text)||(!r.isError&&/\b\d+ passed\b/.test(text)&&!/\b\d+ (?:failed|errors?)\b/.test(text)))return clear();
+    }else{
+      const next=new Map<string,number>();
+      for(const id of ids)next.set(id,previous.has(id)?previous.get(id)!+Number(edited):1);
+      if(![...next.keys()].some(id=>previous.has(id)))symptoms.clear();
+      previous=next;edited=false;
+    }
+    // Trace and summary can arrive via different pytest invocations (grep vs tail).
+    // Count a symptom once per edit round, without inferring a common cause.
+    const error=text.match(/^E[ \t]+((?:[\w.]+Error:|assert )[^\r\n]+)/m)?.[1]?.trim();
+    if(!error||!previous.size)return;
+    const key=digest(error),versions=symptoms.get(key)??new Set<number>();
+    versions.add(round);symptoms.set(key,versions);
+    if(versions.size>=3&&[...previous.values()].some(n=>n>=6)){
+      sent=true;
+      return 'После нескольких раундов правок тестов один из сценариев pytest продолжает падать, в выводе повторяется диагностика. Не продолжай подбор ожиданий. Сверь фактический результат с контрактом и рабочим примером. Не меняй существующие API или старые проверки ради зелёного теста. Если причина не установлена, дай отчёт о препятствии с первым расхождением и уже исключёнными причинами.';
+    }
+  };
+}
 export function loopMonitor(){
+  const repair=testRepair(),ordinary=ordinaryLoops();
+  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean)=>{
+    const advice=repair(event);
+    return ordinary(event,cwd,files,compacted)??(advice?{advice}:undefined);
+  };
+}
+function ordinaryLoops(){
   let previous='',failed=0,warned=false;
   const turns:{hash:string;turn:number;failure:boolean}[]=[];
   const tests=new Map<string,{hash:string;turn:number;first:number;at:number;count:number}>();

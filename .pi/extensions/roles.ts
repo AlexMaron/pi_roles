@@ -838,7 +838,7 @@ function steerWorker(pi: ExtensionAPI, jobId: string, pty: boolean) {
   });
   let checkRoute:(()=>void)|undefined,metaFolder:string|undefined,stats=modelStats();
   let assignedFiles:string[]|undefined,compactFolder:string|undefined;
-  let monitor:ReturnType<typeof loopMonitor>|undefined,loopHalt=false,compacted=false;
+  let monitor:ReturnType<typeof loopMonitor>|undefined,loopHalt=false,compacted=false,repairAdvised=false;
   const parentRoot=process.env.PI_ROLES_WORKTREE_PARENT;
   const registryRoot=(cwd:string)=>parentRoot??cwd;
   pi.on('session_compact',event=>{
@@ -974,7 +974,7 @@ function steerWorker(pi: ExtensionAPI, jobId: string, pty: boolean) {
       if(j.tree&&!checkRoute){checkRoute=()=>checkOperatorGate(project,j.parentSessionId!);checkRoute();}
       if(j.split||j.tree)assignedFiles=j.files;
       if(j.split&&j.extension&&!j.stage&&!j.offlineReport)compactFolder=folder;
-      monitor=j.stage||j.offlineReport?undefined:loopMonitor();compacted=false;
+      monitor=j.stage||j.offlineReport?undefined:loopMonitor();compacted=false;repairAdvised=false;
       stats=readModelMeta(dir,j)??modelStats();metaFolder=folder;
       allowed = true;
     } catch {
@@ -1052,6 +1052,11 @@ function steerWorker(pi: ExtensionAPI, jobId: string, pty: boolean) {
     }
     if(!monitor||!metaFolder||!allowed||loopHalt||ctx.signal?.aborted)return;
     const result=monitor(event,ctx.cwd,assignedFiles??[],compacted);
+    if(result&&'advice' in result){
+      if(repairAdvised)return;
+      repairAdvised=true;
+      return {entries:[...event.entries,{type:'custom_message' as const,customType:STALL,display:true,content:`Roles: ${result.advice}`}],continue:true};
+    }
     if(result?.warning)return {entries:[...event.entries,{type:'custom_message' as const,customType:STALL,display:true,content:`Roles: ${result.warning} Продолжение цикла приведёт к остановке. Если разрешённого шага нет, дай отчёт о препятствии.`}],continue:true};
     if(result?.notify)try{fs.writeFileSync(path.join(metaFolder,STALL_FILE),JSON.stringify({jobId,...result}),{mode:0o600,flag:'wx'});}catch{/* once per job */}
     if(!result?.stop)return;
