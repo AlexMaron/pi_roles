@@ -46,7 +46,7 @@ const COMPLETION = `${namespace}.completion`;
 const COMPACT = `${namespace}.auto-compact`;
 const COMPACT_LOG = 'auto-compact.jsonl';
 const LOOP_STOP='post-compact-stop.json';
-import {loopMonitor,quietTools,QUIET_FILE,quietAlert,stopInfo} from '../lib/roles-monitor.ts';
+import {longToolDraft,loopMonitor,quietTools,QUIET_FILE,quietAlert,stopInfo} from '../lib/roles-monitor.ts';
 const STALL=COMPACT+'.stall',STALL_FILE='tool-stall.json';
 const loopStopped=(dir:string,j:Job)=>!j.stage&&!j.offlineReport&&fs.existsSync(path.join(dir,j.id,LOOP_STOP));
 type CompactNote={entry:string;reason:'threshold'|'overflow';tokensBefore:number};
@@ -854,7 +854,8 @@ function steerWorker(pi: ExtensionAPI, jobId: string, pty: boolean) {
   });
   let checkRoute:(()=>void)|undefined,metaFolder:string|undefined,stats=modelStats();
   let assignedFiles:string[]|undefined,compactFolder:string|undefined;
-  let monitor:ReturnType<typeof loopMonitor>|undefined,loopHalt=false,compacted=false,repairAdvised=false;
+  let monitor:ReturnType<typeof loopMonitor>|undefined,loopHalt=false,compacted=false,repairAdvised=false,proseAdvised=false;
+  let finalCheck:string|undefined;
   const parentRoot=process.env.PI_ROLES_WORKTREE_PARENT;
   const registryRoot=(cwd:string)=>parentRoot??cwd;
   pi.on('session_compact',event=>{
@@ -992,7 +993,8 @@ function steerWorker(pi: ExtensionAPI, jobId: string, pty: boolean) {
       if(j.tree&&!checkRoute){checkRoute=()=>checkOperatorGate(project,j.parentSessionId!);checkRoute();}
       if(j.split||j.tree)assignedFiles=j.files;
       if(j.split&&j.extension&&!j.stage&&!j.offlineReport)compactFolder=folder;
-      monitor=j.stage||j.offlineReport?undefined:loopMonitor();compacted=false;repairAdvised=false;
+      monitor=j.stage||j.offlineReport?undefined:loopMonitor();compacted=false;repairAdvised=proseAdvised=false;
+      finalCheck=j.testCommand?.trim();
       stats=readModelMeta(dir,j)??modelStats();metaFolder=folder;
       allowed = true;
     } catch {
@@ -1070,7 +1072,11 @@ function steerWorker(pi: ExtensionAPI, jobId: string, pty: boolean) {
       return { entries: [...event.entries, ...entries], continue: true };
     }
     if(!monitor||!metaFolder||!allowed||loopHalt||ctx.signal?.aborted)return;
-    const result=monitor(event,ctx.cwd,assignedFiles??[],compacted,refusal);
+    const result=monitor(event,ctx.cwd,assignedFiles??[],compacted,refusal,finalCheck);
+    if(!result&&!proseAdvised&&longToolDraft(event.message)){
+      proseAdvised=true;
+      return {entries:[...event.entries,{type:'custom_message' as const,customType:STALL,display:true,content:'Roles: длинный промежуточный текст не выполняет работу. Дальше сразу вызывай инструмент, без пересказа или черновика. Если работа закончена или есть препятствие — дай итоговый отчёт.'}],continue:true};
+    }
     if(result&&'advice' in result){
       if(repairAdvised)return;
       repairAdvised=true;
@@ -1359,7 +1365,7 @@ function launch(dir: string, cwd: string, parent: string, parentSessionId: strin
     ...(withMcp?['-e','builtin:mcp','-e',mcp]:['--no-mcp',...(withGraph?['-e',graph]:[])]),
     '--tools',stage?STAGE_TOOL:offlineReport?'read,ls':[...DEVELOPER_TOOLS,...(withMcp?['mcp__cgc__find_code','mcp__cgc__analyze_code_relationships']:withGraph?['code_graph']:[])].join(','),'--append-system-prompt',prompt, `@${path.join(folder, "brief.md")}`];
   fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, "brief.md"), briefHeader(id,sessionOwner,topic)+(workspace?`Отдельная рабочая копия: ${workspace.root}. Ты уже в корне копии: используй project/... и команду проверки как есть, без абсолютного cd. ${carry?'Это прежнее предложение, не принятый код. Сверь его с текущим брифом.':'Исходная точка — текущий HEAD.'} Не переходи к исходной копии и соседям. Git только для чтения; интеграция — у оркестратора.\n`:'')+brief+(!offlineReport&&(selection.split||assignment.criteria||assignment.files||assignment.testCommand)?'\n\n'+sliceBrief(assignment):''),
+  fs.writeFileSync(path.join(folder, "brief.md"), briefHeader(id,sessionOwner,topic)+(workspace?`Отдельная рабочая копия: ${workspace.root}. Ты уже в корне копии: используй project/... и команду проверки как есть, без абсолютного cd. ${carry?'Это прежнее предложение, не принятый код. Сверь его с текущим брифом.'+(assignment.testCommand&&assignment.testCommand===previous?.testCommand&&!accepted?' Если осталось только подтвердить финальную команду и нет препятствий, сразу выполни её отдельным вызовом без pipe, echo и cd. Сообщи фактический результат, не повторяй исследование Git и исходников без конкретной причины.':''):'Исходная точка — текущий HEAD.'} Не переходи к исходной копии и соседям. Git только для чтения; интеграция — у оркестратора.\n`:'')+brief+(!offlineReport&&(selection.split||assignment.criteria||assignment.files||assignment.testCommand)?'\n\n'+sliceBrief(assignment):''),
     { encoding: "utf8", flag: "wx" });
   const out = fs.openSync(path.join(folder, "events.jsonl"), "wx");
   try {
@@ -1587,6 +1593,14 @@ export default function rolesExtension(pi: ExtensionAPI) {
     const file = c.sessionManager.getSessionFile();
     return !!file && same(fs.realpathSync(c.cwd), projectRoot) && !managedOwner(root(c.cwd), file);
   };
+  pi.events?.on?.('work:classify-history',value=>{
+    const q=value as {tool:string;input:string;output:string;conflict:()=>void};
+    if(q?.tool!=='roles_dispatch'||typeof q.output!=='string')return;
+    try{
+      const args=JSON.parse(q.input);
+      if(args.queue==='launch'&&['Нет соответствующего брифа в текущем запасе.','Error: Нет соответствующего брифа в текущем запасе.'].includes(q.output.trim()))q.conflict();
+    }catch{/* incomplete legacy arguments are not proof of a scheduling failure */}
+  });
   pi.events?.on?.('work:rework',value=>{
     const q=value as {ctx:ExtensionContext;session:string;id:string;topic:string;task:string;reply:(data:unknown)=>void;wait?:(p:Promise<void>)=>void};
     if(!q?.ctx||!localMain(q.ctx)||!enabled||q.session!==q.ctx.sessionManager.getSessionId())return;
@@ -1668,6 +1682,11 @@ export default function rolesExtension(pi: ExtensionAPI) {
             if(!explicitTools()&&Array.isArray(saved.removed))removed=saved.removed.filter(t=>roleTools.has(t));
             hideRoleTools();
           }
+        }
+        if(enabled&&file&&ctx.isProjectTrusted()&&process.platform==='win32'){
+          // Resolve legacy PID reuse before the first synchronous team hint.
+          for(const j of list(dir))live(dir,j);
+          await pidChecks.ready();
         }
         stopWatching = watchCompletions(pi, ctx, () => switching,()=>enabled);
       }

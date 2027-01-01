@@ -12,8 +12,12 @@ try{
  process.chdir(cwd);process.env.PI_CODING_AGENT_DIR=agent;
  const loader=req('jiti').createJiti(import.meta.url,{alias});
  const load=f=>loader.import(fileURLToPath(new URL('../'+f,import.meta.url)));
- const {default:init,reworkSnapshot}=await load('extensions/roles.ts'),{initialProfiles}=await load('lib/roles-profiles.ts');
- const p=initialProfiles();p.profiles.low.junior.enabled=true;
+ const {default:init,reworkSnapshot}=await load('extensions/roles.ts'),{initialProfiles,capacity,teamHint}=await load('lib/roles-profiles.ts');
+ const p=initialProfiles();p.profiles.low.junior.enabled=true;p.profiles.low.junior.parallel=2;
+ for(const k of ['middle','senior'])p.profiles.low[k].enabled=false;
+ for(const [active,n] of [[[],2],[[{}],1],[[{}, {level:'junior'}],0]]){
+  assert.equal(capacity(p,active).free,n);assert(teamHint(p,active).includes(`junior: ${n}/2 свободно`));
+ }
  fs.writeFileSync(path.join(cwd,'.pi','roles-profiles.json'),JSON.stringify(p));
  const bus={},tools={};init({events:{on:(name,fn)=>bus[name]=fn,emit:(k,x)=>bus[k]?.(x)},on(){},registerCommand(){},registerTool:t=>tools[t.name]=t});
  const session=randomUUID(),id=randomUUID(),tree=randomUUID(),topic='episode',task='D';
@@ -37,5 +41,8 @@ try{
  bus['work:control']=q=>q.reply(true,'K');
  await assert.rejects(tools.roles_dispatch.execute('missing',{taskId:'K',topic:'other',queue:'launch',profile:'project-author',workKind:'primary'},undefined,undefined,ctx),/не запрет обычной выдачи/);
  assert.deepEqual(conflict,{session,call:'missing'});
+ let classified=0;const history={tool:'roles_dispatch',input:JSON.stringify({queue:'launch',taskId:'K'}),output:'Нет соответствующего брифа в текущем запасе.',conflict:()=>classified++};
+ for(const patch of [{},{tool:'bash'},{input:'{'},{input:'{}'},{output:'HOLD'}])bus['work:classify-history']({...history,...patch});
+ assert.equal(classified,1);
  console.log('Roles: cold rework, same owner/topic/task, receipt, live overlap and integration checks passed');
 }finally{process.chdir(prior);fs.rmSync(root,{recursive:true,force:true})}

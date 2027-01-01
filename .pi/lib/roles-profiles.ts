@@ -63,7 +63,9 @@ export function capacity(p:Profiles,active:Running[]){
   });
   const total=rows.reduce((n,r)=>n+r.limit,0),used=active.filter(j=>!j.stage).length;
   const line=p.active.toUpperCase()+'  '+rows.map(r=>`${r.level[0].toUpperCase()} ${r.limit||r.used?`${r.used}/${r.limit}`:'—'}`).join('  ');
-  return {rows,total,free:Math.max(0,total-used),line};
+  const free=Math.max(0,total-used);
+  // A legacy reservation without a class consumes global capacity too.
+  return {rows:rows.map(r=>({...r,free:Math.min(r.free,free)})),total,free,line};
 }
 export function choose(p:Profiles,level:Class|undefined){
   const team=p.profiles[p.active];

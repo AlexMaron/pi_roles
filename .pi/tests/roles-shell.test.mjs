@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {developerShellIssue as issue,tempEnv} from '../lib/roles-shell.ts';
 
-import {quietTools,QUIET_FILE,quietAlert,loopMonitor,stopSummary} from '../lib/roles-monitor.ts';
+import {quietTools,QUIET_FILE,quietAlert,longToolDraft,loopMonitor,stopSummary} from '../lib/roles-monitor.ts';
 
 test('Developer: block filesystem searches, not project paths or search patterns',()=>{
   for(const cmd of ['find . -name x; ls tmp; find / -name "aster_run_control*" -path "*cache*" 2>/dev/null | head -3',
@@ -44,6 +44,20 @@ test('pytest loops survive different diagnostic output and durations, not edits 
   for(let j=0;j<10;j++)assert(!call('pytest suite117',`${j+1} passed in 1s`));
 });
 
+test('assigned pytest survives long diagnostic gaps; edits and failures reset, other commands expire',()=>{
+  const m=loopMonitor(),cmd='python -m pytest test_case.py';let i=0;
+  function run(name,command,text,err=false){const id=String(++i);return m({turnIndex:i,message:{role:'assistant',content:[{type:'toolCall',id,name,arguments:{command}}]},toolResults:[{toolName:name,toolCallId:id,isError:err,content:[{type:'text',text}]}]},'.',['sample.py'],false,undefined,cmd);}
+  const pass=(c=cmd)=>{for(let k=0;k<12;k++)run('bash','git diff '+i,String(i));return run('bash',c,`122 passed in ${i}s`);};
+  for(let k=0;k<7;k++)assert(!pass(cmd+' | tail'));
+  assert(!pass());assert(!pass());run('edit','','changed');assert(!pass());assert(!pass());run('bash',cmd,'1 failed',true);
+  assert(!pass());assert(!pass());assert.match(pass().warning,/Три/);assert(!pass());assert.match(pass().warning,/Пять/);assert.equal(pass().stop.repeats,6);
+});
+
+test('long draft advisory targets actual Qwen tool responses only, not reports or tool arguments',()=>{
+  const text={type:'text',text:'x'.repeat(2000)},call={type:'toolCall',name:'read',arguments:{path:'x'.repeat(3000)}};
+  const m={role:'assistant',stopReason:'toolUse',provider:'free-claude-code',model:'llamacpp/qwen4-35b-a3b',content:[text,call]};
+  assert(longToolDraft(m));for(const change of [{stopReason:'stop'},{model:'other'},{content:[text]},{content:[call]},{content:[{type:'thinking',thinking:text.text},call]}])assert(!longToolDraft({...m,...change}));
+});
 function refusals(dir='.',files=[]){
   let i=0;const monitor=loopMonitor();
   function call(command,text,receipt,failed=!!receipt){

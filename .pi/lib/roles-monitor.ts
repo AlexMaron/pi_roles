@@ -129,11 +129,15 @@ function refusalLoop(){
   }
   return {reset,observe};
 }
+export function longToolDraft(m:TurnEndEvent['message']){
+  return m.role==='assistant'&&m.stopReason==='toolUse'&&m.provider==='free-claude-code'&&m.model==='llamacpp/qwen4-35b-a3b'&&
+    m.content.some(b=>b.type==='toolCall')&&m.content.some(b=>b.type==='text'&&b.text.length>=2000);
+}
 export function loopMonitor(){
   const repair=testRepair(),ordinary=ordinaryLoops();
-  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean,refusal?:{id:string;kind:string})=>{
+  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean,refusal?:{id:string;kind:string},finalCheck?:string)=>{
     const advice=repair(event);
-    return ordinary(event,cwd,files,compacted,refusal)??(advice?{advice}:undefined);
+    return ordinary(event,cwd,files,compacted,refusal,finalCheck)??(advice?{advice}:undefined);
   };
 }
 function ordinaryLoops(){
@@ -143,7 +147,7 @@ function ordinaryLoops(){
   let level=0,errors=0,step=0;
   const refused=refusalLoop();
   function reset(){turns.length=0;failed=0;warned=false;tests.clear();level=errors=0;refused.reset();}
-  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean,refusal?:{id:string;kind:string})=>{
+  return (event:TurnEndEvent,cwd:string,files:string[],compacted:boolean,refusal?:{id:string;kind:string},finalCheck?:string)=>{
     const m=event.message,results=event.toolResults;
     const calls=m?.role==='assistant'?m.content.filter(c=>c.type==='toolCall'):[];
     if(!results?.length||results.length!==calls.length||results.some((r,i)=>r.toolCallId!==calls[i].id||r.toolName!==calls[i].name||(!r.isError&&!reads.has(r.toolName)))){reset();return;}
@@ -151,7 +155,9 @@ function ordinaryLoops(){
     try{stamp=digest(files.map(file=>{const st=statSync(resolve(cwd,file),{throwIfNoEntry:false});return st&&[st.size,st.mtimeMs,st.ctimeMs];}));}catch{reset();return;}
     if(previous!==stamp)reset();previous=stamp;
     step++;
-    for(const [k,v] of tests)if(step-v.turn>6)tests.delete(k);
+    // Preserve only the assigned command across longer read-only inspection gaps.
+    const assigned=finalCheck&&files.length?digest(finalCheck):undefined;
+    for(const [k,v] of tests)if(k!==assigned&&step-v.turn>6)tests.delete(k);
     errors+=results.filter(r=>r.isError).length;
     const shell=results.length===1&&['bash','powershell'].includes(results[0].toolName);
     let refusalResult:ReturnType<typeof refused.observe>;
