@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {explainsIdle,checkAfkCommand,checkParallel,sliceInput,sliceBrief,toolFact,testCounts,resultFact,workEvidence} from '../lib/roles-work.ts';
+import {explainsIdle,checkAfkCommand,checkParallel,WorkConflict,sliceInput,sliceBrief,toolFact,testCounts,resultFact,workEvidence} from '../lib/roles-work.ts';
 
 function fixture(t){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'roles-slices-')));
@@ -27,7 +27,7 @@ test('two independent topics only; unknown scope, shared tests, aliases and Sol 
     ...['src/../src/a.py','SRC\\TEST_A.py',path.join(root,'src','a.py'),'alias/a.py'].map(f=>({...b,files:[f]}))]){
     assert.throws(()=>checkParallel(root,bad,[a]));
   }
-  assert.throws(()=>checkParallel(root,b,[{...a,split:false}]));
+  assert.throws(()=>checkParallel(root,b,[{...a,split:false}]),WorkConflict);
   assert.throws(()=>checkParallel(root,b,[{...a,indivisible:'atomic'}]));
   assert.throws(()=>checkParallel(root,{topic:'third',files:['third.py']},[a,b]));
 });

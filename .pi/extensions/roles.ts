@@ -1,4 +1,4 @@
-import {PRIMARY_WORK,jobHeading,reportedObstacle,requireDiagnostic,selectedAssignment,SLICE_POLICY,PROFILE_POLICY,PARALLEL_REVIEW,SOLO_FORMAT,explainsIdle,explainsReserve,sliceInput,sliceBrief,checkAfkCommand,checkParallel,inSlice,toolFact,resultFact,workEvidence,type Slice} from '../lib/roles-work.ts';
+import {PRIMARY_WORK,jobHeading,reportedObstacle,requireDiagnostic,selectedAssignment,SLICE_POLICY,PROFILE_POLICY,PARALLEL_REVIEW,SOLO_FORMAT,explainsIdle,explainsReserve,sliceInput,sliceBrief,checkAfkCommand,checkParallel,WorkConflict,inSlice,toolFact,resultFact,workEvidence,type Slice} from '../lib/roles-work.ts';
 import {acceptTree,checkWorkerTree,prepareTree,retireTree,resumeGitFact,reviewGuide,reviewTree,scope as treeFiles,treePolicy,treeRoot,treeShellIssue,treeShellReason,type Tree} from '../lib/roles-worktree.ts';
 import {blockNames,developerShellIssue,searchRoot,tempEnv} from '../lib/roles-shell.ts';
 import {capacity,catalog,choose,classes,editProfiles,efforts,initialProfiles,modes,readProfiles,saveProfiles,teamHint,type Mode,type Profiles} from '../lib/roles-profiles.ts';
@@ -1858,7 +1858,10 @@ export default function rolesExtension(pi: ExtensionAPI) {
         if(workKind==='diagnostic')requireDiagnostic(diagnosticRef,ctx.sessionManager.getBranch(),0,COMPLETION);
       };
       check();
-      const j=await dispatch(ctx,assignment,signal,check,undefined,offline,stage,controlled,scope);
+      const j=await dispatch(ctx,assignment,signal,check,undefined,offline,stage,controlled,scope).catch(error=>{
+        if(error instanceof WorkConflict)pi.events?.emit?.('work:conflict',{session:ctx.sessionManager.getSessionId(),call:_callId});
+        throw error;
+      });
       let reserve='',delivery=false,refill=false;
       if(controlled&&j.mode)try{
         const p=readProfiles(ctx.cwd),b=p&&buffer(ctx,p);

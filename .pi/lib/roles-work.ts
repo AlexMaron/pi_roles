@@ -70,15 +70,16 @@ export function checkAfkCommand(slice:Slice,platform=process.platform,searchPath
     if(python&&/[/\\]WindowsApps[/\\]python\.exe$/i.test(python))throw Error('AFK: python -m pytest ведёт в WindowsApps. Укажи проверенный путь к интерпретатору и pytest из project/PI_ROLES.md, раздел «Команда pytest».');
   }
 }
+export class WorkConflict extends Error {}
 export function checkParallel(cwd:string,next:Slice & {topic?:string},active:(Slice & {topic?:string;split?:boolean;mode?:string})[],profiled=false){
   if(!active.length)return;
-  if(!profiled&&(active.length>=2||next.indivisible||active.some(j=>j.indivisible)))throw Error('Последовательно: максимум два независимых Qwen с разными темами и известными файлами.');
+  if(!profiled&&(active.length>=2||next.indivisible||active.some(j=>j.indivisible)))throw new WorkConflict('Последовательно: максимум два независимых Qwen с разными темами и известными файлами.');
   const occupied=new Set<string>();
   for(const peer of active){
-    if(!peer.split||peer.indivisible&&!peer.mode||!next.topic||!peer.topic||next.topic===peer.topic||!next.files?.length||!peer.files?.length)throw Error('Последовательно: для параллельной работы нужны разные темы и известные файлы.');
+    if(!peer.split||peer.indivisible&&!peer.mode||!next.topic||!peer.topic||next.topic===peer.topic||!next.files?.length||!peer.files?.length)throw new WorkConflict('Последовательно: для параллельной работы нужны разные темы и известные файлы. Это конфликт выдачи, не результат разработки. Не повторяй без изменения условий.');
     for(const f of peer.files)occupied.add(fileKey(cwd,f));
   }
-  if(next.files?.some(f=>occupied.has(fileKey(cwd,f))))throw Error('Пересечение файлов Developer: дождись завершения первой работы.');
+  if(next.files?.some(f=>occupied.has(fileKey(cwd,f))))throw new WorkConflict('Пересечение файлов Developer: дождись завершения первой работы.');
 }
 export function sliceBrief(s:Slice){
   return [s.criteria&&'Приёмка: '+s.criteria.join('; '),s.files&&'Менять только эти файлы: '+s.files.join(', '),s.testCommand&&'Финальная проверка из корня после последней правки (выполни дословно):\n'+s.testCommand,
