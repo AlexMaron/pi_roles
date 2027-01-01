@@ -491,6 +491,22 @@ function receiptIds(ctx: ExtensionContext) {
   }
   return ids;
 }
+// A current observation for a delivered rework, never a reservation or an approval.
+export function reworkSnapshot(ctx:ExtensionContext,id:string,topic:string,task:string){
+  const parent=ctx.sessionManager.getSessionFile(),session=ctx.sessionManager.getSessionId();
+  if(!parent||!ctx.isProjectTrusted()||!ID.test(id)||!receiptIds(ctx).has(id))return;
+  checkOperatorGate(ctx.cwd,session);
+  const dir=root(ctx.cwd),p=readProfiles(ctx.cwd);if(!p)return;
+  const jobs=list(dir,true),j=jobs.find(x=>x.topic===topic&&x.parentSessionId===session&&same(x.parent,parent)&&!x.stage&&!x.runnerScope&&!x.offlineReport);
+  if(!j||j.id!==id||j.taskId!==task||!j.controlled||j.profile==='isolated'||!j.tree||!j.files?.length||!j.level)return;
+  const folder=path.join(dir,id),tree=treeRoot(ctx.cwd,j.tree);
+  if(!fs.existsSync(exitFile(dir,j))||fs.existsSync(path.join(folder,'integrated.json'))||!fs.existsSync(path.join(tree,j.tree.repo)))return;
+  const active=jobs.filter(x=>live(dir,x)),slots=capacity(p,active);
+  if(!slots.free||!slots.rows.some(r=>r.level===j.level&&r.free)||active.some(x=>x.stage||x.offlineReport))return;
+  checkParallel(ctx.cwd,j,active,true);
+  if(ownerBusy(dir,ownerOf(j),jobs)||viewer(dir,ownerOf(j)))return;
+  return {tree:j.tree.id,profile:j.profile,level:j.level,files:j.files,tool:'roles_dispatch',mode:'direct',free:true};
+}
 const RECEIPTED_BUSY = "отчёт доставлен, выход не подтверждён";
 function snapshot(dir: string, j: Job, delivered: boolean) {
   const busy = live(dir, j);
@@ -1571,6 +1587,11 @@ export default function rolesExtension(pi: ExtensionAPI) {
     const file = c.sessionManager.getSessionFile();
     return !!file && same(fs.realpathSync(c.cwd), projectRoot) && !managedOwner(root(c.cwd), file);
   };
+  pi.events?.on?.('work:rework',value=>{
+    const q=value as {ctx:ExtensionContext;session:string;id:string;topic:string;task:string;reply:(data:unknown)=>void;wait?:(p:Promise<void>)=>void};
+    if(!q?.ctx||!localMain(q.ctx)||!enabled||q.session!==q.ctx.sessionManager.getSessionId())return;
+    try{const fact=reworkSnapshot(q.ctx,q.id,q.topic,q.task);if(fact)q.reply(fact);else q.wait?.(pidChecks.ready());}catch{/* Unknown does not imply availability. */}
+  });
   pi.events?.on?.('work:resume-facts',value=>{
     const q=value as {cwd:string;session:string;add:(text:string)=>void};
     if(!enabled||denied||!q?.session||typeof q.add!=='function'||!same(q.cwd,projectRoot))return;
@@ -1707,7 +1728,7 @@ export default function rolesExtension(pi: ExtensionAPI) {
       return {systemPrompt:event.systemPrompt+'\n/roles off: самостоятельная сессия, не оркестратор Roles. Вне автономной разработки выполняй прямые поручения лично. Правила пула, декомпозиции и обязательной выдачи Roles здесь не действуют. Права, безопасность и ограничения проекта сохраняются.'};
     }
     if(orchestratorOnly){
-      const development='В автономной разработке делегируй реализацию, исправления, написание и запуск тестов через roles_dispatch по самостоятельному брифу на каждый проверяемый результат до начала правок. Сам ставь задачи, читай материалы, проверяй доказательства и принимай решения. Developer сам ищет, правит код и выполняет тесты. Проверяй результат по файлам и фактическим проверкам. Доработки делегируй по той же теме. При смене реализации в worktree сохрани тему, но задай freshTree:true. Не повторяй отменённые действия. Прямое поручение сделать лично или запрет делегирования имеет приоритет. Наличие shell и редактора не меняет распределение ролей. Учитывай действующее разрешение владельца на делегирование и не проси его повторно. Не обходи STOP/HOLD, доступ к устройству, приватность, границы TRAIN/HELD и независимую приёмку.';
+      const development='В автономной разработке делегируй реализацию, исправления, написание и запуск тестов через roles_dispatch по самостоятельному брифу на каждый проверяемый результат до начала правок. Сам ставь задачи, читай материалы, проверяй доказательства и принимай решения. Developer сам ищет, правит код и выполняет тесты. Проверяй результат по файлам и фактическим проверкам. Доработки делегируй по той же теме. Если доработка по-прежнему нужна и конфликт выдачи снят, передай в этом ходе полный исправленный бриф без queue. Старый отказ из-за занятости не является отменой. В testFixtures указывай только файлы основной копии, а тест из незавершённого дерева — в files. При смене реализации в worktree сохрани тему, но задай freshTree:true. Не повторяй отменённые действия. Прямое поручение сделать лично или запрет делегирования имеет приоритет. Наличие shell и редактора не меняет распределение ролей. Учитывай действующее разрешение владельца на делегирование и не проси его повторно. Не обходи STOP/HOLD, доступ к устройству, приватность, границы TRAIN/HELD и независимую приёмку.';
       let policy='';
       try{
         initialTeam=currentTeam(ctx);
@@ -1814,7 +1835,10 @@ export default function rolesExtension(pi: ExtensionAPI) {
           const wait=(full||delivery||!keepWorking)&&buffer(ctx,p,true)?.plan.canWait===true;
           return {terminate:wait,content:[{type:'text' as const,text:`Бриф сохранён, запуск не выполнен. ${bufferHint({...b,items})}${delivery?' Заверши ход для получения готового отчёта.':capacity(p,peers).free?' Есть свободное место: проверь возможность запуска; для простоя используй PLAN_WAIT по формату soloReason.':full?' Заверши подготовку.':' Если есть независимая задача, подготовь следующий бриф; иначе PLAN_WAIT: запас | ветвь | недостающий вход или конфликт | почему нельзя подготовить отдельно.'}`}],details:{workDraft:true}};
         }
-        if(!prior||prior.taskId!==taskId||prior.assignment.profile!==request.profile)throw Error('Нет соответствующего брифа в текущем запасе.');
+        if(!prior||prior.taskId!==taskId||prior.assignment.profile!==request.profile){
+          pi.events?.emit?.('work:conflict',{session,call:_callId});
+          throw Error('Нет соответствующего брифа в текущем запасе. Ничего не запущено. Не повторяй вызов очереди. Это не запрет обычной выдачи с полным брифом без queue.');
+        }
         if(Object.entries(request).some(([k,v])=>v!==undefined&&!['topic','profile'].includes(k)))throw Error('Не меняй готовый бриф при выдаче. Сними и подготовь заново.');
         if(queue==='drop'){
           b.save(b.items.filter(d=>d!==prior));return {content:[{type:'text' as const,text:'Бриф снят без запуска.'}],details:{workDraft:true}};

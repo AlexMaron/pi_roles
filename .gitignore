@@ -34,6 +34,7 @@
 !/.pi/tests/roles-footer-tui.mjs
 !/.pi/tests/roles-navigation-tui.mjs
 !/.pi/tests/roles-notify.mjs
+!/.pi/tests/roles-rework.mjs
 !/.pi/tests/roles-process.test.mjs
 !/.pi/tests/roles-shell.test.mjs
 !/.pi/tests/roles-slices.test.mjs
